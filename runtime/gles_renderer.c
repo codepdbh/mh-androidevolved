@@ -39,6 +39,11 @@ struct mh_gles_renderer {
     /* Present with the game's gamma ramp (SetGammaRamp): the back buffer is a texture, drawn to the
      * window through a 256-entry lookup per channel. */
     GLuint present_prog, present_vao, gamma_tex; GLint u_src, u_lut; uint16_t gamma[768]; int gamma_on;
+    /* Redundant-state skipping: the pixel state last applied (and for which program), and the lighting
+     * uniforms last sent to the 3D program. Anything else that touches GL state clears applied_valid. */
+    mh_d3d_pixel_state applied; const frag_loc *applied_loc; int applied_cull, applied_valid;
+    struct { int valid; unsigned n; float L[48][4], M[4][4], amb[4]; int sel[3]; } lit;
+    int s1_off;   /* stage 1 last sent as disabled to the 3D program */
 };
 
 static const char *VERTEX =
@@ -208,6 +213,7 @@ static int ensure(mh_gles_renderer *r, mh_port *port) {
     if (w != r->width || h != r->height || fw != r->fw || fh != r->fh) {
         flush(r);   /* the batch may target the framebuffer about to be replaced */
         if (r->fbo) { glDeleteFramebuffers(1, &r->fbo); glDeleteTextures(1, &r->color); glDeleteRenderbuffers(1, &r->depth); }
+        r->applied_valid = 0;   /* binds a texture */
         glGenFramebuffers(1, &r->fbo); glGenTextures(1, &r->color); glGenRenderbuffers(1, &r->depth);
         glBindTexture(GL_TEXTURE_2D, r->color); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fw, fh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -232,6 +238,7 @@ static int ensure(mh_gles_renderer *r, mh_port *port) {
             t->memory = mem; t->width = tw; t->height = th;
             t->fw = (int)(tw * (float)r->fh / h + 0.5f); t->fh = (int)(th * (float)r->fh / h + 0.5f);
             if (t->fw < 1) t->fw = 1; if (t->fh < 1) t->fh = 1; if (t->fw > 4096) t->fw = 4096; if (t->fh > 4096) t->fh = 4096;
+            r->applied_valid = 0;   /* binds a texture */
             glGenTextures(1, &t->tex); glBindTexture(GL_TEXTURE_2D, t->tex);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, t->fw, t->fh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
             glGenRenderbuffers(1, &t->depth); glBindRenderbuffer(GL_RENDERBUFFER, t->depth); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, t->fw, t->fh);
@@ -289,6 +296,7 @@ static GLint gl_address(uint32_t a) { return a == 2 ? GL_MIRRORED_REPEAT : a == 
 static void on_clear(void *user, mh_port *port, uint32_t count, uint32_t rects, uint32_t flags, uint32_t color, float z, uint32_t stencil) {
     mh_gles_renderer *r = user; flush(r);
     if (!ensure(r, port)) return;
+    r->applied_valid = 0;   /* colour and depth masks change here */
     GLbitfield mask = 0;
     if (flags & 1) { glClearColor(((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f, (color & 255) / 255.0f, (color >> 24) / 255.0f); mask |= GL_COLOR_BUFFER_BIT; }
     if (flags & 2) { glClearDepthf(z); glDepthMask(GL_TRUE); mask |= GL_DEPTH_BUFFER_BIT; }
@@ -309,6 +317,9 @@ static void on_clear(void *user, mh_port *port, uint32_t count, uint32_t rects, 
 /* The fixed-function pixel state for the next draw: texture, combine, fog, alpha test, blending,
  * depth, culling (gl_cull: by GL, for the GPU path; the CPU path culls itself) and colour mask. */
 static void apply_state(mh_gles_renderer *r, const frag_loc *L, const mh_d3d_pixel_state *s, int gl_cull) {
+    /* the same state for the same program: nothing to send (the texture contents version is part of it) */
+    if (r->applied_valid && r->applied_loc == L && r->applied_cull == gl_cull && !memcmp(&r->applied, s, sizeof *s)) return;
+    r->applied = *s; r->applied_loc = L; r->applied_cull = gl_cull; r->applied_valid = 1;
     glActiveTexture(GL_TEXTURE0);
     const gl_target *rt = s->has_texture ? target_for(r, s->texture.memory[0]) : NULL;
     glUniform1i(L->flip, rt != NULL);
@@ -378,6 +389,9 @@ static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 /* Texture stage 1 (the GPU path): its texture on unit 1 and its colour and alpha operations. */
 static void apply_stage1(mh_gles_renderer *r, mh_port *port, const frag_loc *L) {
     uint32_t cop = mh_port_stage_state(port, 1, 1);
+    /* the common case: stage 1 off, and it was already off for this program */
+    if (cop <= 1 && r->s1_off) return;
+    r->s1_off = cop <= 1;
     glUniform3i(L->s1color, (GLint)cop, (GLint)mh_port_stage_state(port, 1, 2), (GLint)mh_port_stage_state(port, 1, 3));
     glUniform3i(L->s1alpha, (GLint)mh_port_stage_state(port, 1, 4), (GLint)mh_port_stage_state(port, 1, 5), (GLint)mh_port_stage_state(port, 1, 6));
     mh_port_texture_info t; int has = cop > 1 && mh_port_texture(port, 1, &t);
@@ -500,16 +514,19 @@ static int draw3d(mh_gles_renderer *r, mh_port *port, const mh_port_draw_call *c
         uint32_t ds = mh_port_render_state(port, 145), as = mh_port_render_state(port, 147), es = mh_port_render_state(port, 148);
         int sel[3]; const uint32_t src[3] = {ds, as, es};
         for (int i = 0; i < 3; i++) sel[i] = cv && has_d && src[i] == 1 ? 1 : cv && src[i] == 2 ? 2 : 0;
-        glUniform1i(r->u_nlights, (GLint)n); glUniform4fv(r->u_lights, 48, &L[0][0]); glUniform4fv(r->u_mat, 4, &M[0][0]);
-        glUniform4f(r->u_ambient, ((amb >> 16) & 255) / 255.0f, ((amb >> 8) & 255) / 255.0f, (amb & 255) / 255.0f, (amb >> 24) / 255.0f);
-        glUniform3i(r->u_csel, sel[0], sel[1], sel[2]);
+        float A[4] = {((amb >> 16) & 255) / 255.0f, ((amb >> 8) & 255) / 255.0f, (amb & 255) / 255.0f, (amb >> 24) / 255.0f};
+        if (!r->lit.valid || r->lit.n != n) { glUniform1i(r->u_nlights, (GLint)n); r->lit.n = n; }
+        if (n && (!r->lit.valid || memcmp(r->lit.L, L, sizeof(float) * 24 * n))) { glUniform4fv(r->u_lights, (GLsizei)(6 * n), &L[0][0]); memcpy(r->lit.L, L, sizeof(float) * 24 * n); }
+        if (!r->lit.valid || memcmp(r->lit.M, M, sizeof M)) { glUniform4fv(r->u_mat, 4, &M[0][0]); memcpy(r->lit.M, M, sizeof M); }
+        if (!r->lit.valid || memcmp(r->lit.amb, A, sizeof A)) { glUniform4fv(r->u_ambient, 1, A); memcpy(r->lit.amb, A, sizeof A); }
+        if (!r->lit.valid || memcmp(r->lit.sel, sel, sizeof sel)) { glUniform3i(r->u_csel, sel[0], sel[1], sel[2]); memcpy(r->lit.sel, sel, sizeof sel); }
+        r->lit.valid = 1;
     }
     mh_d3d_pixel_state s; mh_d3d_pixel_state_get(port, &s);
     apply_state(r, &r->f3d, &s, 1);
     apply_stage1(r, port, &r->f3d);
     if (ib) glDrawElements(mode, (GLsizei)nidx, ifmt == 102 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, (const void *)(uintptr_t)((size_t)istart * (ifmt == 102 ? 4 : 2)));
     else glDrawArrays(mode, 0, (GLsizei)nidx);
-    glDisable(GL_CULL_FACE);
     return 1;
 }
 static void on_draw(void *user, mh_port *port, const mh_port_draw_call *call) {
@@ -578,6 +595,7 @@ static void on_draw(void *user, mh_port *port, const mh_port_draw_call *call) {
 static int present_gamma(mh_gles_renderer *r, mh_port *port, int dx, int dy, int dw, int dh) {
     uint16_t ramp[768];
     if (!mh_port_gamma_ramp(port, ramp)) return 0;
+    r->applied_valid = 0;   /* binds textures and changes state */
     if (memcmp(ramp, r->gamma, sizeof ramp) || !r->gamma_tex) {
         memcpy(r->gamma, ramp, sizeof ramp); r->gamma_on = 0;
         for (int i = 0; i < 256; i++) for (int c = 0; c < 3; c++) if (abs((int)(ramp[256 * c + i] >> 8) - i) > 1) r->gamma_on = 1;
@@ -597,6 +615,7 @@ static int present_gamma(mh_gles_renderer *r, mh_port *port, int dx, int dy, int
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
     if (!r->gamma_on || !r->present_prog) return 0;
+    r->applied_valid = 0;
     glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(dx, dy, dw, dh);
     glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDepthMask(GL_FALSE);
     glUseProgram(r->present_prog); glBindVertexArray(r->present_vao);
@@ -611,7 +630,7 @@ static void on_present(void *user, mh_port *port, unsigned frame) {
     if (!ensure(r, port)) return;
     int ww = 0, wh = 0; r->window_size(r->user, &ww, &wh); r->ww = ww; r->wh = wh;
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0); glBindFramebuffer(GL_READ_FRAMEBUFFER, r->fbo);
-    glViewport(0, 0, ww, wh); glDisable(GL_SCISSOR_TEST); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glViewport(0, 0, ww, wh); glDisable(GL_SCISSOR_TEST); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); r->applied_valid = 0;
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     /* fit the back buffer to the window: aspect ratio kept (bars), or stretched over the whole window */
     int dw = ww, dh = wh;

@@ -88,11 +88,27 @@ static int import_api[WINMAIN_IMPORTS];
 static struct { char name[96]; unsigned count; } counts[512];
 static unsigned ncounts,ncalls;
 static int counting;
+static int count_slots[1024];   /* counts[] index + 1, 0 = empty */
+static unsigned count_slot(const char *name){
+    uint32_t h=2166136261u;for(const char *c=name;*c;c++)h=(h^(uint8_t)*c)*16777619u;
+    unsigned s=h&1023u;
+    while(count_slots[s]&&strcmp(counts[count_slots[s]-1].name,name))s=(s+1)&1023u;
+    return s;
+}
+static unsigned count_index(const char *name,int insert){
+    unsigned s=count_slot(name);
+    if(!count_slots[s]&&insert){
+        if(ncounts==512)unsupported("too many distinct calls");
+        snprintf(counts[ncounts].name,96,"%s",name);count_slots[s]=(int)++ncounts;
+    }
+    return (unsigned)count_slots[s]-1;
+}
 static void count(const char *name,uint32_t ret){
     if(cfg.trace_all)game_log("call %s from 0x%x",name,ret);
     if(!counting)return;
-    unsigned i=0;for(;i<ncounts&&strcmp(counts[i].name,name);i++){}
-    if(i==ncounts){if(ncounts==512)unsupported("too many distinct calls");snprintf(counts[ncounts++].name,96,"%s",name);}
+    /* the entry for this name: a hash table over counts[] (a linear strcmp search on every call
+     * was a measurable part of each frame); entries keep the order they were first seen in */
+    unsigned i=count_index(name,1);
     counts[i].count++;ncalls++;
     if(cfg.calllog)fprintf(cfg.calllog,"%s %x\n",name,ret);
     if(cfg.dump_at&&ncalls==cfg.dump_at&&cfg.dump_path){   /* bisecting a divergence: .data/.bss at the n-th call */
@@ -222,6 +238,8 @@ unsigned mh_game_calls(void){return ncalls;}
 static int by_name(const void *a,const void *b){return strcmp(((const char*)a),((const char*)b));}
 void mh_game_print_result(FILE *out){
     qsort(counts,ncounts,sizeof counts[0],by_name);
+    memset(count_slots,0,sizeof count_slots);   /* the order changed: index the entries again */
+    for(unsigned i=0;i<ncounts;i++)count_slots[count_slot(counts[i].name)]=(int)i+1;
     fprintf(out,"{\"calls\":%u,\"api_counts\":{",ncalls);
     for(unsigned i=0;i<ncounts;i++)fprintf(out,"%s\"%s\":%u",i?",":"",counts[i].name,counts[i].count);
     uint32_t com_next=mh_port_com_next(port),res_next=mh_port_res_next(port);
