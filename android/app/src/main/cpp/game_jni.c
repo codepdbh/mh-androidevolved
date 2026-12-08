@@ -67,15 +67,18 @@ static void pace(void) {
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u; }
 static struct { uint64_t frame0, draw, present, swap, sleep, draws, frames, virt0; } perf;
 static mh_port_renderer inner;
-/* Diagnostics (adb shell setprop): debug.mh.skip is a mask of draws to leave out (1 sampling a
+/* Diagnostics (adb shell setprop): debug.mh.rawmat=1 disables the two-layer material correction
+ * for comparison. debug.mh.skip is a mask of draws to leave out (1 sampling a
  * render target, 2 into a render target, 4 with fog, 8 blended ZERO/INVSRCCOLOR, 16 pre-transformed);
  * a new value of debug.mh.log logs every draw of the next frame. Read once per 120 frames. */
 static unsigned dbg_skip, dbg_log_frame; static char dbg_log_seen[PROP_VALUE_MAX];
-static void dbg_poll(void) {
+static void dbg_poll(mh_gles_renderer *renderer) {
     char v[PROP_VALUE_MAX] = {0};
     __system_property_get("debug.mh.skip", v); dbg_skip = (unsigned)strtoul(v, NULL, 0);
     memset(v, 0, sizeof v); __system_property_get("debug.mh.log", v);
     if (v[0] && strcmp(v, dbg_log_seen)) { memcpy(dbg_log_seen, v, sizeof v); dbg_log_frame = 1; }
+    memset(v, 0, sizeof v); __system_property_get("debug.mh.rawmat", v);
+    renderer->material_light = !strcmp(v, "1") ? 0.0f : default_material_light;
 }
 static void timed_draw(void *user, mh_port *port, const mh_port_draw_call *call) {
     if (dbg_skip || dbg_log_frame == 2) {
@@ -123,7 +126,7 @@ static void timed_present(void *user, mh_port *port, unsigned frame) {
     uint64_t t = now_us(); inner.present(user, port, frame); perf.present += now_us() - t;
     apply_input(port);
     if (dbg_log_frame == 2) dbg_log_frame = 0; else if (dbg_log_frame == 1) dbg_log_frame = 2;
-    if (perf.frames % 30 == 0) dbg_poll();
+    if (perf.frames % 30 == 0) dbg_poll(user);
     if (++perf.frames == 120) {
         uint64_t now = now_us(), all = now - perf.frame0, virt = mh_port_clock(port);
         uint64_t other = perf.present + perf.draw; uint64_t guest = all > other ? all - other : 0;

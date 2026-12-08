@@ -1,5 +1,6 @@
 /* OpenGL ES 3 backend for the port's Direct3D 8 device; see gles_renderer.h. */
 #include "gles_renderer.h"
+#include "gles_lighting.h"
 #include "d3d_common.h"
 #include <GLES3/gl3.h>
 #include <math.h>
@@ -13,7 +14,8 @@ typedef struct { uint32_t memory, width, height; int fw, fh; GLuint tex, fbo, de
 /* A guest vertex or index buffer kept on the GPU until its contents version changes. */
 typedef struct { uint32_t memory, length, version; GLuint id; } gl_buffer;
 /* Uniform locations of the shared fragment stage. */
-typedef struct { GLint tex, has_tex, color, alpha, tfactor, atest, afunc, aref, flip, fog, fogcolor, fogp, tex1, has_tex1, flip1, s1color, s1alpha; } frag_loc;
+typedef struct { GLint tex, has_tex, color, alpha, tfactor, atest, afunc, aref, flip, fog, fogcolor, fogp, tex1, has_tex1, flip1, s1color, s1alpha, material_light; } frag_loc;
+static const float default_material_light = 0.42f;
 struct mh_gles_renderer {
     mh_guest_memory *mem; void *user; void (*swap)(void *); void (*window_size)(void *, int *, int *);
     uint32_t width, height;                 /* the device's back buffer (Direct3D units) */
@@ -35,6 +37,7 @@ struct mh_gles_renderer {
     GLuint program3d, vao3d, vbo_up, ibo_up; int gpu3d;
     GLint u_wvp, u_world, u_vp, u_zk, u_light, u_nlights, u_lights, u_mat, u_ambient, u_csel;
     GLint u_wv, u_tm0, u_tm1, u_tci, u_ttff;
+    GLint u_normal_world, u_normal_view, u_normalize_normals;
     gl_buffer buffers[2048]; unsigned nbuffers;
     /* Present with the game's gamma ramp (SetGammaRamp): the back buffer is a texture, drawn to the
      * window through a 256-entry lookup per channel. */
@@ -44,6 +47,7 @@ struct mh_gles_renderer {
     mh_d3d_pixel_state applied; const frag_loc *applied_loc; int applied_cull, applied_valid;
     struct { int valid; unsigned n; float L[48][4], M[4][4], amb[4]; int sel[3]; } lit;
     int s1_off;   /* stage 1 last sent as disabled to the 3D program */
+    float material_light, applied_material_light;
 };
 
 static const char *VERTEX =
@@ -61,6 +65,7 @@ static const char *VERTEX3D =
     "layout(location=0) in vec3 a_pos; layout(location=1) in vec3 a_normal; layout(location=2) in vec4 a_diffuse; layout(location=3) in vec4 a_specular; layout(location=4) in vec2 a_uv; layout(location=5) in vec2 a_uv1;\n"
     "uniform mat4 u_wv; uniform mat4 u_tm0; uniform mat4 u_tm1; uniform ivec2 u_tci; uniform ivec2 u_ttff;\n"
     "uniform mat4 u_wvp; uniform mat4 u_world; uniform vec4 u_vp; uniform vec3 u_zk;\n"
+    "uniform mat3 u_normal_world; uniform mat3 u_normal_view; uniform int u_normalize_normals;\n"
     "uniform int u_light; uniform int u_nlights; uniform vec4 u_lights[48]; uniform vec4 u_mat[4]; uniform vec4 u_ambient; uniform ivec3 u_csel;\n"
     "out vec4 v_diffuse; out vec4 v_specular; out vec2 v_uv; out vec2 v_uv1;\n"
     "vec2 tcoord(int mode, vec2 src, mat4 tm, int ttff, vec3 cp, vec3 cn){\n"
@@ -68,18 +73,30 @@ static const char *VERTEX3D =
     "  int cnt=ttff&255; if(cnt==0) return i4.xy;\n"
     "  vec4 t=tm*i4; if((ttff&256)!=0){ float d = cnt==2 ? t.y : cnt==3 ? t.z : t.w; return d!=0.0 ? t.xy/d : t.xy; } return t.xy; }\n"
     "vec4 pick(int s, vec4 m, vec4 vc, vec4 vs){ return s==1?vc : s==2?vs : m; }\n"
+    /* Use a smooth shoulder on direct light before it clips. Keep the original
+     * ambient and emissive contribution and scale RGB together to preserve hue. */
+    "float peak(vec3 c){ return max(c.r,max(c.g,c.b)); }\n"
+    "vec3 soften_direct(vec3 direct, vec3 base){\n"
+    "  float p=peak(direct), room=1.0-clamp(peak(base),0.0,1.0);\n"
+    "  float knee=0.6*room, span=room-knee;\n"
+    "  if(p<=knee) return direct;\n"
+    "  float excess=p-knee;\n"
+    "  return direct*((knee+span*excess/(span+excess))/p);\n"
+    "}\n"
     "void main(){\n"
     "  vec4 c=u_wvp*vec4(a_pos,1.0); float w=c.w;\n"
     "  gl_Position=vec4((u_vp.x*w+u_vp.y*c.x)*u_zk.z, u_vp.z*w+u_vp.w*c.y, (2.0*u_zk.x-1.0)*w+2.0*(u_zk.y-u_zk.x)*c.z, w);\n"
     "  vec4 dif=a_diffuse.zyxw, spe=a_specular.zyxw; v_specular=spe;\n"
     "  if(u_tci.x!=0 || u_tci.y!=0 || u_ttff.x!=0 || u_ttff.y!=0){\n"
-    "    vec3 cp=(u_wv*vec4(a_pos,1.0)).xyz, cn=normalize((u_wv*vec4(a_normal,0.0)).xyz+vec3(0.0,0.0,1e-20));\n"
+    "    vec3 cp=(u_wv*vec4(a_pos,1.0)).xyz, cn=u_normal_view*a_normal;\n"
+    "    float cnlen=length(cn); if(cnlen>0.0) cn/=cnlen;\n"
     "    v_uv=tcoord(u_tci.x,a_uv,u_tm0,u_ttff.x,cp,cn); v_uv1=tcoord(u_tci.y,a_uv1,u_tm1,u_ttff.y,cp,cn);\n"
     "  } else { v_uv=a_uv; v_uv1=a_uv1; }\n"
     "  if(u_light==0){ v_diffuse=dif; return; }\n"
     "  vec4 cd=pick(u_csel.x,u_mat[0],dif,spe), ca=pick(u_csel.y,u_mat[1],dif,spe), ce=pick(u_csel.z,u_mat[3],dif,spe);\n"
-    "  vec3 wp=(u_world*vec4(a_pos,1.0)).xyz, wn=(u_world*vec4(a_normal,0.0)).xyz; float nl=length(wn); if(nl>0.0) wn/=nl;\n"
-    "  vec3 col=ce.rgb+u_ambient.rgb*ca.rgb;\n"
+    "  vec3 wp=(u_world*vec4(a_pos,1.0)).xyz, wn=u_normal_world*a_normal;\n"
+    "  if(u_normalize_normals!=0){ float nl=length(wn); if(nl>0.0) wn/=nl; }\n"
+    "  vec3 base=ce.rgb+u_ambient.rgb*ca.rgb, direct=vec3(0.0);\n"
     "  for(int i=0;i<8;i++){ if(i>=u_nlights) break;\n"
     "    vec4 p0=u_lights[6*i]; vec3 dir; float att=1.0;\n"
     "    if(p0.x==3.0) dir=-u_lights[6*i+5].xyz;\n"
@@ -89,8 +106,9 @@ static const char *VERTEX3D =
     "             att*= rho>sp.z ? 1.0 : rho<=sp.w ? 0.0 : pow(clamp((rho-sp.w)/max(sp.z-sp.w,1e-6),0.0,1.0), sp.y); } }\n"
     "    float dl=length(dir); if(dl>0.0) dir/=dl;\n"
     "    float k=max(dot(wn,dir),0.0);\n"
-    "    col+=att*(u_lights[6*i+3].rgb*ca.rgb+u_lights[6*i+2].rgb*cd.rgb*k); }\n"
-    "  v_diffuse=vec4(min(col,vec3(1.0)), clamp(cd.a,0.0,1.0));\n"
+    "    base+=att*u_lights[6*i+3].rgb*ca.rgb;\n"
+    "    direct+=att*u_lights[6*i+2].rgb*cd.rgb*k; }\n"
+    "  v_diffuse=vec4(clamp(base+soften_direct(direct,base),0.0,1.0), clamp(cd.a,0.0,1.0));\n"
     "}\n";
 /* Stage-0 combine and alpha test: the same rules as runtime/sw_renderer.c. */
 static const char *FRAGMENT =
@@ -98,6 +116,7 @@ static const char *FRAGMENT =
     "in vec4 v_diffuse; in vec4 v_specular; in vec2 v_uv; in vec2 v_uv1;\n"
     "uniform sampler2D u_tex; uniform int u_has_tex; uniform ivec3 u_color; uniform ivec3 u_alpha; uniform vec4 u_tfactor;\n"
     "uniform sampler2D u_tex1; uniform int u_has_tex1; uniform int u_flip1; uniform ivec3 u_s1color; uniform ivec3 u_s1alpha;\n"
+    "uniform float u_material_light;\n"
     "uniform int u_atest; uniform int u_afunc; uniform float u_aref; uniform int u_flip;\n"
     "uniform int u_fog; uniform vec3 u_fogcolor; uniform vec3 u_fogp;\n"
     "out vec4 o;\n"
@@ -120,6 +139,7 @@ static const char *FRAGMENT =
     "    vec4 t1 = u_has_tex1!=0 ? texture(u_tex1, u_flip1!=0 ? vec2(v_uv1.x, 1.0-v_uv1.y) : v_uv1) : vec4(1.0);\n"
     "    rgb=comb(u_s1color.x, sel(u_s1color.y,t1,cur), sel(u_s1color.z,t1,cur), cur, t1, cur).rgb;\n"
     "    if(u_s1alpha.x>1) al=comb(u_s1alpha.x, sel(u_s1alpha.y,t1,cur), sel(u_s1alpha.z,t1,cur), cur, t1, cur).a; }\n"
+    "  if(u_material_light>0.0) rgb*=mix(vec3(1.0),v_diffuse.rgb,u_material_light);\n"
     "  if(u_atest!=0 && !cmpf(u_afunc, al*255.0, u_aref)) discard;\n"
     /* fog (see mh_d3d_pixel_state): linear fog with an end <= 1 is on the device depth, the rest on the eye depth (w) */
     "  if(u_fog!=0){ float f;\n"
@@ -138,6 +158,7 @@ static void frag_locs(GLuint p, frag_loc *L) {
     L->fog = glGetUniformLocation(p, "u_fog"); L->fogcolor = glGetUniformLocation(p, "u_fogcolor"); L->fogp = glGetUniformLocation(p, "u_fogp");
     L->tex1 = glGetUniformLocation(p, "u_tex1"); L->has_tex1 = glGetUniformLocation(p, "u_has_tex1"); L->flip1 = glGetUniformLocation(p, "u_flip1");
     L->s1color = glGetUniformLocation(p, "u_s1color"); L->s1alpha = glGetUniformLocation(p, "u_s1alpha");
+    L->material_light = glGetUniformLocation(p, "u_material_light");
 }
 static const char *PRESENT_VS =
     "#version 300 es\n"
@@ -172,6 +193,9 @@ static int init_gl(mh_gles_renderer *r) {
             r->u_ambient = glGetUniformLocation(r->program3d, "u_ambient"); r->u_csel = glGetUniformLocation(r->program3d, "u_csel");
             r->u_wv = glGetUniformLocation(r->program3d, "u_wv"); r->u_tm0 = glGetUniformLocation(r->program3d, "u_tm0"); r->u_tm1 = glGetUniformLocation(r->program3d, "u_tm1");
             r->u_tci = glGetUniformLocation(r->program3d, "u_tci"); r->u_ttff = glGetUniformLocation(r->program3d, "u_ttff");
+            r->u_normal_world = glGetUniformLocation(r->program3d, "u_normal_world");
+            r->u_normal_view = glGetUniformLocation(r->program3d, "u_normal_view");
+            r->u_normalize_normals = glGetUniformLocation(r->program3d, "u_normalize_normals");
             glGenVertexArrays(1, &r->vao3d); glGenBuffers(1, &r->vbo_up); glGenBuffers(1, &r->ibo_up);
             r->gpu3d = 1;
         }
@@ -346,7 +370,7 @@ static void apply_state(mh_gles_renderer *r, const frag_loc *L, const mh_d3d_pix
      * another matrix), depth-tested LESSEQUAL without writing depth. Their depth differs from the
      * floor's by rounding, and on the GPU most of the shadow lost the test. Such decals (a render
      * target sampled, blended, depth-tested, not written) are pulled slightly towards the eye. */
-    if (rt && s->blend && s->z_test && !s->z_write) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1.0f, -4.0f); }
+    if (rt && s->blend && s->z_test && s->z_func == 4 && !s->z_write) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1.0f, -4.0f); }
     else glDisable(GL_POLYGON_OFFSET_FILL);
     /* Direct3D culls in screen space with y down; GL clip space has y up, so its winding is reversed:
      * D3DCULL_CW (2) removes GL back faces and D3DCULL_CCW (3) GL front faces (glFrontFace CCW). */
@@ -387,14 +411,24 @@ static void mat_mul(const float *a, const float *b, float *o) {   /* row vectors
 }
 static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 /* Texture stage 1 (the GPU path): its texture on unit 1 and its colour and alpha operations. */
-static void apply_stage1(mh_gles_renderer *r, mh_port *port, const frag_loc *L) {
+static void apply_stage1(mh_gles_renderer *r, mh_port *port, const frag_loc *L, int lit_texture) {
     uint32_t cop = mh_port_stage_state(port, 1, 1);
     /* the common case: stage 1 off, and it was already off for this program */
     if (cop <= 1 && r->s1_off) return;
     r->s1_off = cop <= 1;
-    glUniform3i(L->s1color, (GLint)cop, (GLint)mh_port_stage_state(port, 1, 2), (GLint)mh_port_stage_state(port, 1, 3));
+    uint32_t arg1 = mh_port_stage_state(port, 1, 2), arg2 = mh_port_stage_state(port, 1, 3);
+    glUniform3i(L->s1color, (GLint)cop, (GLint)arg1, (GLint)arg2);
     glUniform3i(L->s1alpha, (GLint)mh_port_stage_state(port, 1, 4), (GLint)mh_port_stage_state(port, 1, 5), (GLint)mh_port_stage_state(port, 1, 6));
     mh_port_texture_info t; int has = cop > 1 && mh_port_texture(port, 1, &t);
+    /* The two-layer opaque material seen on the characters selects the base
+     * texture and blends a tint by texture alpha. Neither stage uses the
+     * computed vertex color. Mix in part of that lighting after the tint so
+     * the mesh fits darker surroundings without losing its texture. */
+    float material_light = lit_texture && has && cop == 13 && arg1 == 2 && arg2 == 1 ? r->material_light : 0.0f;
+    if (material_light != r->applied_material_light) {
+        glUniform1f(L->material_light, material_light);
+        r->applied_material_light = material_light;
+    }
     glUniform1i(L->has_tex1, has); glUniform1i(L->tex1, 1);
     const gl_target *rt = has ? target_for(r, t.memory[0]) : NULL; glUniform1i(L->flip1, rt != NULL);
     if (has) {
@@ -490,7 +524,12 @@ static int draw3d(mh_gles_renderer *r, mh_port *port, const mh_port_draw_call *c
         uint32_t f0 = mh_port_stage_state(port, 0, 24), f1 = mh_port_stage_state(port, 1, 24);
         mh_port_transform(port, 16, tm0); mh_port_transform(port, 17, tm1);
         glUniformMatrix4fv(r->u_wv, 1, GL_FALSE, wv); glUniformMatrix4fv(r->u_tm0, 1, GL_FALSE, tm0); glUniformMatrix4fv(r->u_tm1, 1, GL_FALSE, tm1);
-        glUniform2i(r->u_tci, (GLint)(tci0 >> 16 & 3), (GLint)(tci1 >> 16 & 3)); glUniform2i(r->u_ttff, (GLint)(f0 & 0x1ff), (GLint)(f1 & 0x1ff));
+        unsigned mode0 = tci0 >> 16 & 3, mode1 = tci1 >> 16 & 3;
+        glUniform2i(r->u_tci, (GLint)mode0, (GLint)mode1); glUniform2i(r->u_ttff, (GLint)(f0 & 0x1ff), (GLint)(f1 & 0x1ff));
+        if ((mode0 | mode1) & 1) {
+            float normal_view[9]; mh_gles_normal_matrix(wv, normal_view);
+            glUniformMatrix3fv(r->u_normal_view, 1, GL_FALSE, normal_view);
+        }
     }
     glUniformMatrix4fv(r->u_wvp, 1, GL_FALSE, wvp); glUniformMatrix4fv(r->u_world, 1, GL_FALSE, world);
     glUniform4f(r->u_vp, ((float)vp[0] + vp[2] * 0.5f + 0.5f) / (float)r->cw * 2.0f - 1.0f, (float)vp[2] / (float)r->cw,
@@ -500,6 +539,9 @@ static int draw3d(mh_gles_renderer *r, mh_port *port, const mh_port_draw_call *c
     int light = mh_port_render_state(port, 137) != 0;
     glUniform1i(r->u_light, light);
     if (light) {
+        float normal_world[9]; mh_gles_normal_matrix(world, normal_world);
+        glUniformMatrix3fv(r->u_normal_world, 1, GL_FALSE, normal_world);
+        glUniform1i(r->u_normalize_normals, mh_port_render_state(port, 143) != 0); /* D3DRS_NORMALIZENORMALS */
         uint32_t raw[8][26], m[17]; unsigned n = mh_port_lights(port, raw, 8); mh_port_material(port, m);
         float L[48][4]; memset(L, 0, sizeof L);
         for (unsigned i = 0; i < n; i++) {
@@ -524,7 +566,9 @@ static int draw3d(mh_gles_renderer *r, mh_port *port, const mh_port_draw_call *c
     }
     mh_d3d_pixel_state s; mh_d3d_pixel_state_get(port, &s);
     apply_state(r, &r->f3d, &s, 1);
-    apply_stage1(r, port, &r->f3d);
+    int lit_texture = light && has_n && ntex >= 2 && r->cur_fbo == r->fbo &&
+                      s.has_texture && !s.blend && s.colorop == 2 && s.colorarg1 == 2;
+    apply_stage1(r, port, &r->f3d, lit_texture);
     if (ib) glDrawElements(mode, (GLsizei)nidx, ifmt == 102 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, (const void *)(uintptr_t)((size_t)istart * (ifmt == 102 ? 4 : 2)));
     else glDrawArrays(mode, 0, (GLsizei)nidx);
     return 1;
@@ -646,6 +690,7 @@ static void on_present(void *user, mh_port *port, unsigned frame) {
 mh_gles_renderer *mh_gles_renderer_create(mh_guest_memory *memory, void *user, void (*swap)(void *), void (*window_size)(void *, int *, int *)) {
     mh_gles_renderer *r = calloc(1, sizeof *r); if (!r) return NULL;
     r->mem = memory; r->user = user; r->swap = swap; r->window_size = window_size; r->scale = 1; r->kx = 1; mh_d3d_keep_clip = 1;
+    r->material_light = default_material_light;
     return r;
 }
 void mh_gles_renderer_destroy(mh_gles_renderer *r) {
