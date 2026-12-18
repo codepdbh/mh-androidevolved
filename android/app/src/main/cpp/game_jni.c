@@ -38,9 +38,11 @@ static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
 static mh_touch_input input;
 static void apply_input(mh_port *port) {
     uint8_t keys[MH_TOUCH_KEYS]; int32_t dx, dy;
-    pthread_mutex_lock(&input_lock); mh_touch_take(&input, keys, &dx, &dy); pthread_mutex_unlock(&input_lock);
+    int32_t dz;
+    pthread_mutex_lock(&input_lock); mh_touch_take(&input, keys, &dx, &dy); dz = mh_touch_take_wheel(&input); pthread_mutex_unlock(&input_lock);
     for (unsigned i = 0; i < MH_TOUCH_KEYS; i++) mh_port_set_key(port, i, keys[i]);
     if (dx || dy) mh_port_mouse_move(port, dx, dy);
+    if (dz) mh_port_mouse_wheel(port, dz);
 }
 
 static void log_line(const char *line) { __android_log_print(ANDROID_LOG_INFO, TAG, "%s", line); }
@@ -229,6 +231,9 @@ JNIEXPORT jboolean JNICALL Java_com_manhuntae_android_GameActivity_nativeStart(J
 }
 
 /* The UI only writes the protected mailbox. Guest state is accessed by the game thread. */
+JNIEXPORT void JNICALL Java_com_manhuntae_android_GameActivity_nativeMouseWheel(JNIEnv *env, jclass cls, jint dz) {
+    (void)env; (void)cls; pthread_mutex_lock(&input_lock); mh_touch_wheel(&input, dz); pthread_mutex_unlock(&input_lock);
+}
 JNIEXPORT void JNICALL Java_com_manhuntae_android_GameActivity_nativeKey(JNIEnv *env, jclass cls, jint key, jboolean down) {
     (void)env; (void)cls;
     pthread_mutex_lock(&input_lock); mh_touch_key(&input, (unsigned)key, down == JNI_TRUE); pthread_mutex_unlock(&input_lock);

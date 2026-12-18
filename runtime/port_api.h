@@ -136,6 +136,8 @@ void mh_port_set_save_readonly(mh_port *port, int readonly);
 #define MH_PORT_MOUSE_STEP 8
 /* Live relative mouse motion (DirectInput units), read by the game's next mouse GetDeviceState. */
 void mh_port_mouse_move(mh_port *port, int dx, int dy);
+/* Mouse wheel motion for the next DirectInput read (lZ): 120 a notch, forward (up) positive. */
+void mh_port_mouse_wheel(mh_port *port, int dz);
 int mh_port_set_key_script(mh_port *port, const mh_port_key_span *spans, unsigned n);
 unsigned mh_port_parse_key_script(const char *text, mh_port_key_span *out, unsigned max);
 uint32_t mh_port_com_next(const mh_port *port);

@@ -18,7 +18,7 @@ import java.io.InputStream;
 /**
  * On-screen controls over the game view (multi-touch), mapped to the game's default PC controls
  * (its REMAP CONTROLS screen): the arrow keys move (and navigate menus), Shift runs, left Ctrl
- * sneaks, the left mouse button attacks, the right one locks on/aims, Space uses, F looks back,
+ * sneaks, the left mouse button attacks (ACTION), the right one is the second attack (ACTION2), Space uses, F looks back,
  * Tab swaps the inventory, R reloads, Enter accepts and Escape goes back/pauses.
  *
  * Left half: a virtual stick (arrow keys, 8 directions). Right half, outside the buttons: a drag
@@ -31,9 +31,13 @@ final class TouchControls extends View {
     interface Input {
         void key(int scanCode, boolean down);
         void mouseMove(int dx, int dy);
+        /** Mouse wheel: 120 a notch, forward (up) positive. */
+        void mouseWheel(int dz);
     }
     private static final int UP = 0xc8, DOWN = 0xd0, LEFT = 0xcb, RIGHT = 0xcd, ENTER = 0x1c, ESCAPE = 0x01,
-            SHIFT = 0x2a, LCTRL = 0x1d, SPACE = 0x39, F = 0x21, TAB = 0x0f, R = 0x13, MOUSE_LEFT = 0x100, MOUSE_RIGHT = 0x101;
+            SHIFT = 0x2a, LCTRL = 0x1d, SPACE = 0x39, F = 0x21, TAB = 0x0f, R = 0x13, MOUSE_LEFT = 0x100, MOUSE_RIGHT = 0x101,
+            Q = 0x10, E = 0x12, X = 0x2d, KEY_1 = 0x02, KEY_2 = 0x03, KEY_3 = 0x04, KEY_4 = 0x05,
+            WHEEL_UP = 0x300, WHEEL_DOWN = 0x301;   // not keys: a notch of the mouse wheel when pressed
     /** Mouse units per screen pixel of drag. */
     private static final float MOUSE_GAIN = 0.6f;
 
@@ -79,11 +83,17 @@ final class TouchControls extends View {
         this.input = input;
         density = context.getResources().getDisplayMetrics().density;
         buttons = new Button[]{
-            new Button("Atacar", "attack_light", MOUSE_LEFT, 40, false), new Button("Fijar", "target_lock", MOUSE_RIGHT, 32, false),
+            new Button("Atacar", "attack_light", MOUSE_LEFT, 40, false), new Button("Ataque 2", "attack_heavy", MOUSE_RIGHT, 32, false),
             new Button("Usar", "interact", SPACE, 32, false), new Button("Correr", "run", SHIFT, 30, false),
             new Button("Sigilo", "sneak_toggle", LCTRL, 30, true), new Button("Atrás", "pause", ESCAPE, 26, false),
             new Button("OK", "confirm", ENTER, 26, false), new Button("Mirar", "look_back", F, 24, false),
             new Button("Inv.", "inventory", TAB, 24, false), new Button("Rec.", "reload", R, 24, false),
+            // the game's INVENTORY UP / DOWN are the wheel only: previous / next weapon
+            new Button("Arma -", "weapon_previous", WHEEL_UP, 24, false), new Button("Arma +", "weapon_next", WHEEL_DOWN, 24, false),
+            new Button("1", "weapon_slot_1", KEY_1, 18, false), new Button("2", "weapon_slot_2", KEY_2, 18, false),
+            new Button("3", "weapon_slot_3", KEY_3, 18, false), new Button("4", "weapon_slot_4", KEY_4, 18, false),
+            new Button("Asomar I", "peek_left", Q, 22, false), new Button("Asomar D", "peek_right", E, 22, false),
+            new Button("1ª persona", "first_person", X, 22, false),
         };
         for (Button b : buttons) { b.normal = icon(context, b.icon + "_normal"); b.down = icon(context, b.icon + "_pressed"); }
         stickBase = icon(context, "joystick_base_normal"); knobNormal = icon(context, "joystick_knob_normal"); knobDown = icon(context, "joystick_knob_pressed");
@@ -107,7 +117,7 @@ final class TouchControls extends View {
         stickRadius = 70 * d; stickX = 40 * d + stickRadius; stickY = h - 30 * d - stickRadius; knobX = stickX; knobY = stickY;
         float bx = w - 60 * d, by = h - 60 * d;
         place(0, bx - 30 * d, by - 20 * d);            // Attack: big, bottom right
-        place(1, bx - 120 * d, by + 5 * d);            // Lock on / aim
+        place(1, bx - 120 * d, by + 5 * d);            // Second attack
         place(2, bx - 20 * d, by - 115 * d);           // Use
         place(3, bx - 105 * d, by - 90 * d);           // Run
         place(4, stickX + stickRadius + 55 * d, h - 50 * d);   // Sneak (toggle), next to the stick
@@ -116,20 +126,29 @@ final class TouchControls extends View {
         place(7, bx - 200 * d, by + 12 * d);           // Look back
         place(8, 46 * d, 46 * d);                      // Inventory swap, top left
         place(9, 116 * d, 46 * d);                     // Reload
+        place(10, w - 270 * d, 46 * d);                // Previous weapon (wheel up), top row left of OK
+        place(11, w - 200 * d, 46 * d);                // Next weapon (wheel down)
+        for (int k = 0; k < 4; k++) place(12 + k, (40 + 52 * k) * d, 118 * d);   // Items 1-4, under Inventory / Reload
+        place(16, 40 * d, h - 215 * d);                // Peek left, above the stick
+        place(17, 104 * d, h - 215 * d);               // Peek right
+        place(18, 186 * d, 46 * d);                    // First person, next to Reload
     }
     private void place(int i, float x, float y) { buttons[i].x = x; buttons[i].y = y; }
+    /** The name a button is saved under: its icon's, except the second attack, first drawn as target_lock. */
+    private static String key(Button b) { return b.key == MOUSE_RIGHT ? "target_lock" : b.icon; }
     private void loadLayout() {
         if (viewW <= 0 || viewH <= 0 || !prefs.contains("stick_x")) return;
         stickX = prefs.getFloat("stick_x", stickX / viewW) * viewW; stickY = prefs.getFloat("stick_y", stickY / viewH) * viewH;
         stickScale = prefs.getFloat("stick_s", 1); stickRadius = itemRadius(STICK); knobX = stickX; knobY = stickY;
         for (Button b : buttons) {
-            b.x = prefs.getFloat(b.icon + "_x", b.x / viewW) * viewW; b.y = prefs.getFloat(b.icon + "_y", b.y / viewH) * viewH; b.scale = prefs.getFloat(b.icon + "_s", 1);
+            String k = key(b);
+            b.x = prefs.getFloat(k + "_x", b.x / viewW) * viewW; b.y = prefs.getFloat(k + "_y", b.y / viewH) * viewH; b.scale = prefs.getFloat(k + "_s", 1);
         }
     }
     private void saveLayout() {
         android.content.SharedPreferences.Editor e = prefs.edit();
         e.putFloat("stick_x", stickX / viewW).putFloat("stick_y", stickY / viewH).putFloat("stick_s", stickScale);
-        for (Button b : buttons) e.putFloat(b.icon + "_x", b.x / viewW).putFloat(b.icon + "_y", b.y / viewH).putFloat(b.icon + "_s", b.scale);
+        for (Button b : buttons) { String k = key(b); e.putFloat(k + "_x", b.x / viewW).putFloat(k + "_y", b.y / viewH).putFloat(k + "_s", b.scale); }
         e.apply();
     }
     private void moveItem(int i, float x, float y) {
@@ -177,6 +196,15 @@ final class TouchControls extends View {
         owner.clear(); mouse.clear();
     }
 
+    /** The window lost the focus (a dialog, the notification shade): nothing may stay held, Sneak included. */
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus) return;
+        releaseAll();
+        for (Button b : buttons) if (b.latched) { b.latched = false; input.key(b.key, false); }
+        invalidate();
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         // stick
         if (stickBase != null) drawIcon(canvas, stickBase, stickX, stickY, stickRadius);
@@ -208,14 +236,24 @@ final class TouchControls extends View {
         }
     }
 
+    /** The button under a touch: among those whose (slightly enlarged) circle contains it, the one
+     *  touched closest to its centre for its size, so neighbours that overlap do not steal taps. */
     private int hit(float x, float y) {
+        int best = -1; float bestD = 1.2f * 1.2f;
         for (int i = 0; i < buttons.length; i++) {
-            Button b = buttons[i]; float r = b.radius * density * b.scale * 1.2f;
-            if ((x - b.x) * (x - b.x) + (y - b.y) * (y - b.y) <= r * r) return i;
+            Button b = buttons[i]; float r = b.radius * density * b.scale;
+            float d = ((x - b.x) * (x - b.x) + (y - b.y) * (y - b.y)) / (r * r);
+            if (d <= bestD) { bestD = d; best = i; }
         }
-        return -1;
+        return best;
     }
     private void press(int index, boolean down) {
+        Button w = buttons[index];
+        if (w.key == WHEEL_UP || w.key == WHEEL_DOWN) {   // one notch per tap
+            w.pressed += down ? 1 : -1; if (w.pressed < 0) w.pressed = 0;
+            if (down && w.pressed == 1) input.mouseWheel(w.key == WHEEL_UP ? 120 : -120);
+            invalidate(); return;
+        }
         Button b = buttons[index];
         if (b.toggle) {   // Sneak: a tap toggles it held
             if (down) { b.latched = !b.latched; input.key(b.key, b.latched); }

@@ -32,6 +32,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private static native boolean nativeStart(Object surface, String exe, String dir, int frames, boolean realtime, int langid, float scale, int display, String saves);
     private static native void nativeMouseMove(int dx, int dy);
+    private static native void nativeMouseWheel(int dz);
     /** Intent extras: internal resolution (times the game's 640x480; 0 = the screen's), display mode
      *  (0 = 4:3 with bars, 1 = stretched, 2 = widescreen), on-screen controls. */
     static final String EXTRA_SCALE = "scale", EXTRA_DISPLAY = "display", EXTRA_CONTROLS = "controls";
@@ -73,6 +74,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             root.addView(new TouchControls(this, new TouchControls.Input() {
                 @Override public void key(int scanCode, boolean down) { if (started) nativeKey(scanCode, down); }
                 @Override public void mouseMove(int dx, int dy) { if (started) nativeMouseMove(dx, dy); }
+                @Override public void mouseWheel(int dz) { if (started) nativeMouseWheel(dz); }
             }));
         }
         setContentView(root);
@@ -104,23 +106,53 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) nativeKey(MOUSE_LEFT, false);
         return true;
     }
-    /** Hardware keys: Enter, Escape (Back), arrows. */
+    /** DirectInput scan codes of the letters A-Z and the digits 0-9 (row keys). */
+    private static final int[] LETTERS = {0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+        0x31, 0x18, 0x19, 0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c};
+    private static final int[] DIGITS = {0x0b, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a};
+    /** Hardware keys: a keyboard as on the PC (the game's REMAP CONTROLS defaults: WASD/arrows, Shift,
+     *  Ctrl, Space, Tab, F, Q/E, X, R, 1-4) and a gamepad (A accept, B back, X use, Y inventory swap). */
     private static int scanCode(int keyCode) {
+        if (keyCode >= KeyEvent.KEYCODE_A && keyCode <= KeyEvent.KEYCODE_Z) return LETTERS[keyCode - KeyEvent.KEYCODE_A];
+        if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9) return DIGITS[keyCode - KeyEvent.KEYCODE_0];
         switch (keyCode) {
             case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_BUTTON_A: return 0x1c;
-            case KeyEvent.KEYCODE_ESCAPE: case KeyEvent.KEYCODE_BUTTON_B: return 0x01;
+            case KeyEvent.KEYCODE_ESCAPE: case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_BUTTON_START: return 0x01;
             case KeyEvent.KEYCODE_DPAD_UP: return 0xc8;
             case KeyEvent.KEYCODE_DPAD_DOWN: return 0xd0;
             case KeyEvent.KEYCODE_DPAD_LEFT: return 0xcb;
             case KeyEvent.KEYCODE_DPAD_RIGHT: return 0xcd;
+            case KeyEvent.KEYCODE_SPACE: case KeyEvent.KEYCODE_BUTTON_X: return 0x39;
+            case KeyEvent.KEYCODE_TAB: case KeyEvent.KEYCODE_BUTTON_Y: return 0x0f;
+            case KeyEvent.KEYCODE_SHIFT_LEFT: return 0x2a;
+            case KeyEvent.KEYCODE_SHIFT_RIGHT: return 0x36;
+            case KeyEvent.KEYCODE_CTRL_LEFT: return 0x1d;
+            case KeyEvent.KEYCODE_CTRL_RIGHT: return 0x9d;
+            case KeyEvent.KEYCODE_FORWARD_DEL: return 0xd3;
+            case KeyEvent.KEYCODE_INSERT: return 0xd2;
+            case KeyEvent.KEYCODE_PAGE_DOWN: return 0xd1;
+            case KeyEvent.KEYCODE_MOVE_END: return 0xcf;
             default: return -1;
         }
     }
     @Override public boolean onKeyDown(int keyCode, KeyEvent e) {
+        if (started && (keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_BUTTON_R1)) {   // previous / next weapon
+            if (e.getRepeatCount() == 0) nativeMouseWheel(keyCode == KeyEvent.KEYCODE_BUTTON_L1 ? 120 : -120);
+            return true;
+        }
         int k = scanCode(keyCode); if (!started || k < 0) return super.onKeyDown(keyCode, e);
         nativeKey(k, true); return true;
     }
+    /** A mouse wheel: the game's INVENTORY UP / DOWN. */
+    @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        if (started && e.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            float v = e.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (v != 0) { nativeMouseWheel(Math.round(v * 120)); return true; }
+        }
+        return super.onGenericMotionEvent(e);
+    }
     @Override public boolean onKeyUp(int keyCode, KeyEvent e) {
+        if (started && (keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_BUTTON_R1)) return true;
         int k = scanCode(keyCode); if (!started || k < 0) return super.onKeyUp(keyCode, e);
         nativeKey(k, false); return true;
     }

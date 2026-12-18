@@ -239,14 +239,16 @@ def lift_closure(roots,stop,imports,name,max_functions=64,indirect=False,follow_
         # reached by its own jumps: tail jumps into neighbouring functions are executed in line,
         # which is equivalent (same stack and registers). Large gaps or spans still mean an error.
         # Each separate stretch of code (split at gaps over 64 bytes) other than the entry's must
-        # begin at the target of one of the function's unconditional jumps, i.e. be a tail jump;
-        # a stretch starting anywhere else (e.g. at a misread switch arm) is rejected.
+        # begin at the target of one of the function's direct jumps (jmp or jcc with the target in
+        # the instruction): a tail jump, or a shared epilogue such as 0x4463f1, reached by `je` from
+        # the code of two entries (0x4461a0, 0x446210). A stretch starting anywhere else (e.g. at a
+        # misread switch arm) is rejected.
         spans=sorted({(i.address,i.address+i.size) for i in instructions})
         segments=[[spans[0][0],spans[0][1]]]
         for a0,a1 in spans[1:]:
             if a0-segments[-1][1]>64:segments.append([a0,a1])
             else:segments[-1][1]=max(segments[-1][1],a1)
-        jumps={int(i.op_str,16) for i in instructions if i.mnemonic=='jmp' and i.op_str.startswith('0x')}
+        jumps={int(i.op_str,16) for i in instructions if i.mnemonic.startswith('j') and i.op_str.startswith('0x')}
         stray=[hex(s0) for s0,s1 in segments if not s0<=address<s1 and s0 not in jumps]
         if address not in {i.address for i in instructions} or stray or end-start>0x100000:
             raise SystemExit(f'unexpected range at {address:#x} ({end-start:#x} bytes; stretches not reached by a jmp: {stray})')

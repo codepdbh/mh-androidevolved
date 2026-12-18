@@ -20,6 +20,9 @@ int main(void) {
     mh_touch_take(&input, keys, &dx, &dy); CHECK(dx == INT32_MAX && dy == INT32_MIN);
     mh_touch_move(&input, INT32_MIN, INT32_MAX); mh_touch_move(&input, INT32_MAX, INT32_MIN);
     mh_touch_take(&input, keys, &dx, &dy); CHECK(dx == -1 && dy == -1);
-    printf("touch input: %u checks passed; short taps, held keys, multitouch, accumulated motion, saturation\n", checks);
+    mh_touch_wheel(&input, 120); mh_touch_wheel(&input, 120); mh_touch_wheel(&input, -120);
+    mh_touch_take(&input, keys, &dx, &dy); CHECK(!dx && !dy);          /* the wheel is taken separately */
+    CHECK(mh_touch_take_wheel(&input) == 120); CHECK(mh_touch_take_wheel(&input) == 0);
+    printf("touch input: %u checks passed; short taps, held keys, multitouch, accumulated motion, saturation, wheel\n", checks);
     return 0;
 }

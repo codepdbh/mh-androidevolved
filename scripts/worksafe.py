@@ -120,7 +120,7 @@ def test_jni_diagnostics_host():
     if sha()!=expected:raise WorkSafeError('unexpected executable hash')
     sdk=Path(os.environ.get('LOCALAPPDATA',''))/'Android'/'Sdk';ndk=sdk/'ndk'/'29.0.14206865'/'toolchains'/'llvm'/'prebuilt'/'windows-x86_64'
     jni=ndk/'sysroot'/'usr'/'include'/'jni.h'
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio'/'18'/'Community'/'VC'/'Tools'/'MSVC'/'14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits'/'10';sdkver='10.0.26100.0';link=vs/'bin'/'Hostx64'/'x64'/'link.exe';cl=link.parent/'cl.exe'
     include=[vs/'include',kits/'Include'/sdkver/'ucrt',kits/'Include'/sdkver/'shared',kits/'Include'/sdkver/'um'];lib=[vs/'lib'/'x64',kits/'Lib'/sdkver/'ucrt'/'x64',kits/'Lib'/sdkver/'um'/'x64']
     if not all(p.is_file() for p in (cl,jni,link)) or not all(p.is_dir() for p in include+lib):raise WorkSafeError('host compiler, JNI header or SDK missing')
@@ -373,7 +373,7 @@ def test_time_free_wrapper_low_memory():
     if cfg.get('enabled') is not True:raise WorkSafeError('work-safe mode required')
     if available_memory_mb()<768:raise WorkSafeError('insufficient RAM for tiny host test')
     compile_time_free_wrapper_low_memory()
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits/10';version='10.0.26100.0'
     cl=vs/'bin/Hostx64/x64/cl.exe';inc=[vs/'include',kits/'Include'/version/'ucrt',kits/'Include'/version/'shared',kits/'Include'/version/'um']
     lib=[vs/'lib/x64',kits/'Lib'/version/'ucrt/x64',kits/'Lib'/version/'um/x64']
@@ -411,7 +411,7 @@ def test_time_loader_helpers_low_memory():
     if built['returncode']!=0 or built['timed_out']:raise WorkSafeError('helper ARM64 compilation failed')
     data=obj.read_bytes()
     if len(data)<64 or data[:6]!=b'\x7fELF\x02\x01' or struct.unpack_from('<HH',data,16)!=(1,183):raise WorkSafeError('unexpected helper object format')
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits/10';v='10.0.26100.0';cl=vs/'bin/Hostx64/x64/cl.exe'
     inc=[vs/'include',kits/'Include'/v/'ucrt',kits/'Include'/v/'shared',kits/'Include'/v/'um'];lib=[vs/'lib/x64',kits/'Lib'/v/'ucrt/x64',kits/'Lib'/v/'um/x64']
     if not cl.is_file() or not all(p.is_dir() for p in inc+lib):raise WorkSafeError('host compiler or SDK missing')
@@ -456,7 +456,7 @@ def run_time_loader_helpers_s25():
     ready=[p[0] for line in lines if len(p:=line.split())>=2 and p[1]=='device']
     if len(ready)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ready[0]):raise WorkSafeError('need exactly one authorized ADB device')
     remote='/data/local/tmp/mhae_'+secrets.token_hex(8);encoded='\n'.join(textwrap.wrap(base64.b64encode(payload).decode('ascii'),76))
-    script=('model=$(getprop ro.product.model)\ncase "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 80;; esac\n'
+    script=('model=$(getprop ro.product.model)\ncase "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 80;; esac\n'
             'case ",$(getprop ro.product.cpu.abilist)," in *,arm64-v8a,*) ;; *) exit 81;; esac\n'
             'printf "MHAE_MODEL=%s\\n" "$model"\n'+f'd={remote}\np="$d/loader_helpers"\n'+
             'mkdir "$d" || exit 82\nfinish() { rc=$?; trap - EXIT; if rm -f "$p" && rmdir "$d"; then echo MHAE_CLEANUP_OK; else rc=91; fi; exit "$rc"; }\ntrap finish EXIT\ntrap "exit 93" HUP INT TERM\n'
@@ -523,7 +523,7 @@ def run_real_readonly_stream_s25(with_handles=False,build_only=False):
     prepare=('mkdir "$d/nested" && cat "$f" > "$d/nested/data" && ln -s fixture "$d/link" && ln -s nested "$d/linked" || exit 90\nif ! mkfifo "$d/pipe"; then echo MHAE_FIFO_UNAVAILABLE; fi\n' if with_handles else '')
     invoke='"$p" "$d" || exit 87\n' if with_handles else '"$p" "$f" || exit 87\n'
     nested_check=('set -- $(sha256sum "$d/nested/data")\n'+f'[ "${{1:-}}" = "{fixture_hash}" ] || exit 88\n') if with_handles else ''
-    script=('model=$(getprop ro.product.model)\ncase "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 80;; esac\n'
+    script=('model=$(getprop ro.product.model)\ncase "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 80;; esac\n'
             'case ",$(getprop ro.product.cpu.abilist)," in *,arm64-v8a,*) ;; *) exit 81;; esac\n'
             'game=/sdcard/mh-androidevolved/manhunt.exe\nset -- $(sha256sum "$game")\n'+f'[ "${{1:-}}" = "{game_hash}" ] || exit 82\n'+
             'printf "MHAE_MODEL=%s\\n" "$model"\n'+f'd={remote}\np="$d/read_test"\nf="$d/fixture"\n'+
@@ -574,7 +574,7 @@ def test_readonly_path_host():
     if available_memory_mb()<768:raise WorkSafeError('insufficient RAM for path tests')
     out=ROOT/'build/readonly-path-check';out.mkdir(parents=True,exist_ok=True)
     unit=out/'path_test_unit.c';unit.write_text('#include "'+(ROOT/'runtime/readonly_path.c').as_posix()+'"\n#include "'+(ROOT/'tests/test_readonly_path.c').as_posix()+'"\n',encoding='utf-8')
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits/10';v='10.0.26100.0';cl=vs/'bin/Hostx64/x64/cl.exe'
     inc=[vs/'include',kits/'Include'/v/'ucrt',kits/'Include'/v/'shared',kits/'Include'/v/'um'];lib=[vs/'lib/x64',kits/'Lib'/v/'ucrt/x64',kits/'Lib'/v/'um/x64']
     if not cl.is_file() or not all(p.is_dir() for p in inc+lib):raise WorkSafeError('host compiler or SDK missing')
@@ -759,7 +759,7 @@ def compare_time_candidate_native():
     if available_memory_mb()<1536:raise WorkSafeError('insufficient available RAM')
     prepared=compile_checked_time_candidate();copy_prepared=prepare_time_copy_precise();indirect_prepared=prepare_time_indirect_precise();lift_time_branch_dependency();lift_time_memcpy_dependency();lift_time_stack_probe();lift_time_x87_dependency()
     lift_time_free_wrapper_low_memory()
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits/10';version='10.0.26100.0'
     cl=vs/'bin/Hostx64/x64/cl.exe';inc=[vs/'include',kits/'Include'/version/'ucrt',kits/'Include'/version/'shared',kits/'Include'/version/'um']
     lib=[vs/'lib/x64',kits/'Lib'/version/'ucrt/x64',kits/'Lib'/version/'um/x64']
@@ -866,7 +866,7 @@ def _time_device_script(remote,digest,encoded):
     faults=(('null-object',70),('missing-timer',74),('missing-virtual',75),('null-virtual-object',71))
     return (
         'model=$(getprop ro.product.model)\n'
-        'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) echo MHAE_BAD_MODEL; exit 80;; esac\n'
+        'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) echo MHAE_BAD_MODEL; exit 80;; esac\n'
         'abi=$(getprop ro.product.cpu.abilist)\n'
         'case ",$abi," in *,arm64-v8a,*) ;; *) echo MHAE_BAD_ABI; exit 81;; esac\n'
         'printf "MHAE_MODEL=%s\\n" "$model"\n'
@@ -1080,7 +1080,7 @@ def run_android_device_tests(dispatch_only=False):
     prefix=['-s',serial]
     model=command(prefix+['shell','getprop','ro.product.model'],'model',15)
     abi=command(prefix+['shell','getprop','ro.product.cpu.abilist'],'abi',15)
-    if not model.upper().startswith(('SM-S931','SM-S936','SM-S937','SM-S938','SM-S731')):
+    if not model.upper().startswith(('SM-S931','SM-S936','SM-S937','SM-S938','SM-S731','REDMI NOTE 8')):
         raise WorkSafeError('the authorized device is not an identified Galaxy S25')
     if 'arm64-v8a' not in abi.split(','):raise WorkSafeError('device does not report arm64-v8a')
     remote='/data/local/tmp/mhae_'+secrets.token_hex(8)
@@ -1134,7 +1134,7 @@ def run_android_dispatch_single_session():
     encoded='\n'.join(textwrap.wrap(base64.b64encode(binary).decode('ascii'),76))
     script=(
         'model=$(getprop ro.product.model)\n'
-        'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) echo MHAE_BAD_MODEL; exit 70;; esac\n'
+        'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) echo MHAE_BAD_MODEL; exit 70;; esac\n'
         'abi=$(getprop ro.product.cpu.abilist)\n'
         'case ",$abi," in *,arm64-v8a,*) ;; *) echo MHAE_BAD_ABI; exit 71;; esac\n'
         'printf "MHAE_MODEL=%s\\nMHAE_ABI=%s\\n" "$model" "$abi"\n'
@@ -1188,7 +1188,7 @@ def inspect_android_temp_dirs():
     ready=[parts[0] for parts in entries if len(parts)>=2 and parts[1]=='device']
     if len(ready)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ready[0]):raise WorkSafeError('need exactly one authorized ADB device')
     script=(b'model=$(getprop ro.product.model)\n'
-            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 70;; esac\n'
+            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 70;; esac\n'
             b'find /data/local/tmp -maxdepth 1 -type d -name "mhae_*" -print\n')
     result=_run_job([str(adb),'-s',ready[0],'shell','-T','sh'],20,'device-temp-inspect',cfg,max_processes=4,memory_mb=256,input_bytes=script)
     if result['timed_out'] or result['returncode']!=0:raise WorkSafeError('read-only device directory inspection failed')
@@ -1211,7 +1211,7 @@ def inspect_s25_game_destination():
     ready=[parts[0] for parts in entries if len(parts)>=2 and parts[1]=='device']
     if len(ready)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ready[0]):raise WorkSafeError('need exactly one authorized ADB device')
     script=(b'model=$(getprop ro.product.model)\n'
-            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 70;; esac\n'
+            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 70;; esac\n'
             b'printf "MHAE_MODEL=%s\\n" "$model"\n'
             b'if [ -e /sdcard/mh-androidevolved ]; then echo MHAE_DEST_EXISTS; else echo MHAE_DEST_ABSENT; fi\n'
             b'echo MHAE_DF_BEGIN\ndf -k /sdcard\n')
@@ -1245,7 +1245,7 @@ def copy_game_to_s25():
     serial=ready[0]
     # mkdir itself is atomic: fail if another process created the destination.
     check=(b'set -e\nmodel=$(getprop ro.product.model)\n'
-           b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 70;; esac\n'
+           b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 70;; esac\n'
            + f"free=$(df -k /sdcard | awk 'NR==2 {{print $4}}')\n[ \"$free\" -ge {(total+2*1024**3+1023)//1024} ] || exit 71\n".encode()
            + b'mkdir /sdcard/mh-androidevolved\necho MHAE_CREATED\n')
     made=_run_job([str(adb),'-s',serial,'shell','-T','sh'],30,'game-copy-create',cfg,max_processes=4,memory_mb=256,input_bytes=check)
@@ -1277,7 +1277,7 @@ def verify_game_on_s25():
     ready=[p[0] for line in lines if len(p:=line.split())>=2 and p[1]=='device']
     if len(ready)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ready[0]): raise WorkSafeError('need exactly one authorized ADB device')
     script=(b'set -e\nmodel=$(getprop ro.product.model)\n'
-            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 70;; esac\n'
+            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 70;; esac\n'
             b'echo MHAE_SIZES\nfind /sdcard/mh-androidevolved -type f -exec stat -c %s {} + | awk \'{n++;s+=$1} END {printf "%.0f %.0f\\n",n,s}\'\n'
             b'echo MHAE_EXE\nsha256sum /sdcard/mh-androidevolved/manhunt.exe\n')
     result=_run_job([str(adb),'-s',ready[0],'shell','-T','sh'],180,'game-verify',cfg,max_processes=4,memory_mb=256,input_bytes=script)
@@ -1357,7 +1357,7 @@ def test_import_registry_on_s25():
     if len(ready)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ready[0]):raise WorkSafeError('need exactly one authorized ADB device')
     remote='/data/local/tmp/mhae_'+secrets.token_hex(8)
     encoded='\n'.join(textwrap.wrap(base64.b64encode(payload).decode('ascii'),76))
-    script=('model=$(getprop ro.product.model)\ncase "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 70;; esac\n'
+    script=('model=$(getprop ro.product.model)\ncase "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 70;; esac\n'
             'case ",$(getprop ro.product.cpu.abilist)," in *,arm64-v8a,*) ;; *) exit 71;; esac\n'
             f'd={remote}\np="$d/registry_test"\n'
             'mkdir "$d" || exit 72\n'
@@ -1600,7 +1600,7 @@ def install_diagnostic_on_s25():
     if len(ready)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ready[0]):raise WorkSafeError('need exactly one authorized ADB device')
     serial=ready[0]
     script=(b'set -e\nmodel=$(getprop ro.product.model)\n'
-            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 70;; esac\n'
+            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 70;; esac\n'
             b'[ "$(getprop ro.product.cpu.abi)" = arm64-v8a ] || exit 71\n'
             b'if pm path com.manhuntae.android | grep -q .; then exit 72; fi\n'
             b'echo MHAE_PACKAGE_ABSENT\n')
@@ -1650,7 +1650,7 @@ def run_loader_on_s25():
     remote='/data/local/tmp/mhae_'+secrets.token_hex(8)
     encoded='\n'.join(textwrap.wrap(base64.b64encode(binary).decode('ascii'),76))
     script=('model=$(getprop ro.product.model)\n'
-        'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) echo MHAE_BAD_MODEL; exit 80;; esac\n'
+        'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) echo MHAE_BAD_MODEL; exit 80;; esac\n'
         'case ",$(getprop ro.product.cpu.abilist)," in *,arm64-v8a,*) ;; *) exit 81;; esac\n'
         'printf "MHAE_MODEL=%s\\n" "$model"\n'
         f'd={remote}\np="$d/loader_test"\n'
@@ -1739,7 +1739,7 @@ def _run_binary_on_s25(binary,label,args='',max_size=4*1024*1024,timeout=180,env
     else:
         encoded='\n'.join(textwrap.wrap(base64.b64encode(binary).decode('ascii'),76))
         payload='mkdir "$d" || exit 82\n'
-    script=('case "$(getprop ro.product.model)" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 80;; esac\n'
+    script=('case "$(getprop ro.product.model)" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 80;; esac\n'
         'case ",$(getprop ro.product.cpu.abilist)," in *,arm64-v8a,*) ;; *) exit 81;; esac\n'
         f'd={remote}\np="$d/test"\n'
         +payload+
@@ -1935,7 +1935,7 @@ def _finish_interrupted_winmain_cleanup(attempt,binary_hash,cfg):
         raise WorkSafeError('interrupted test directory/device is unrecorded')
     adb=Path(os.environ.get('LOCALAPPDATA',''))/'Android/Sdk/platform-tools/adb.exe'
     # The fixed device serial and the model check precede all filesystem operations.
-    script=('set -e\ncase "$(getprop ro.product.model)" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 80;; esac\n'
+    script=('set -e\ncase "$(getprop ro.product.model)" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 80;; esac\n'
             f'd={remote}\nif [ -e "$d" ]; then\n[ ! -L "$d" ] && [ -d "$d" ] || exit 83\n'
             'if [ -e "$d/test" ]; then\n[ ! -L "$d/test" ] && [ -f "$d/test" ] || exit 81\n'
             f'set -- $(sha256sum "$d/test")\n[ "${{1:-}}" = "{binary_hash}" ] || exit 82\n'
@@ -2050,7 +2050,7 @@ def update_diagnostic_on_s25():
     if len(ready)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ready[0]):raise WorkSafeError('need exactly one authorized ADB device')
     serial=ready[0]
     script=(b'set -e\nmodel=$(getprop ro.product.model)\n'
-            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 70;; esac\n'
+            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 70;; esac\n'
             b'[ "$(getprop ro.product.cpu.abi)" = arm64-v8a ] || exit 71\n'
             b'pm path com.manhuntae.android | grep -q . || exit 73\n'
             b'echo MHAE_PACKAGE_PRESENT\n')
@@ -2073,7 +2073,7 @@ def launch_diagnostic_on_s25():
     ready=[p[0] for line in lines if len(p:=line.split())>=2 and p[1]=='device']
     if len(ready)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ready[0]):raise WorkSafeError('need exactly one authorized ADB device')
     script=(b'set -e\nmodel=$(getprop ro.product.model)\n'
-            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 70;; esac\n'
+            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 70;; esac\n'
             b'am start -W -n com.manhuntae.android/.MainActivity\n'
             b'echo MHAE_PID\npidof com.manhuntae.android\n')
     result=_run_job([str(adb),'-s',ready[0],'shell','-T','sh'],45,'diagnostic-launch',cfg,max_processes=4,memory_mb=256,input_bytes=script)
@@ -2124,7 +2124,7 @@ def inspect_diagnostic_ui_on_s25():
     if len(ready)!=1 or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',ready[0]):raise WorkSafeError('need exactly one authorized ADB device')
     remote='/data/local/tmp/mhae_'+secrets.token_hex(8)
     script=(b'set -e\nmodel=$(getprop ro.product.model)\n'
-            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*) ;; *) exit 70;; esac\n'
+            b'case "$model" in SM-S931*|SM-S936*|SM-S937*|SM-S938*|SM-S731*|Redmi\\ Note\\ 8*) ;; *) exit 70;; esac\n'
             b'dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -q "com.manhuntae.android/" || exit 71\n'
             +f'd={remote}\n'.encode()+
             b'mkdir "$d"\ntrap \'rm -f "$d/ui.xml"; rmdir "$d"\' EXIT\n'
@@ -2450,7 +2450,7 @@ def compare_candidate_native_runtime(checked=False, x87=False, special=False):
         source=adapted
     if checked and re.search(r'\b(?:ADDR|recomp_rep_movs)\s*\(',source):
         raise WorkSafeError('candidate uses memory forms not covered by adapter')
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio'/'18'/'Community'/'VC'/'Tools'/'MSVC'/'14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits'/'10'
     cl=vs/'bin'/'Hostx64'/'x64'/'cl.exe'; sdk='10.0.26100.0'
     include=[vs/'include',kits/'Include'/sdk/'ucrt',kits/'Include'/sdk/'shared',kits/'Include'/sdk/'um']
@@ -2484,7 +2484,7 @@ def test_checked_dispatch():
     cfg=json.loads((ROOT/'config/work_safe.json').read_text(encoding='utf-8'))
     if cfg.get('enabled') is not True: raise WorkSafeError('work-safe mode required')
     if available_memory_mb()<1024: raise WorkSafeError('insufficient available RAM')
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio'/'18'/'Community'/'VC'/'Tools'/'MSVC'/'14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits'/'10'
     cl=vs/'bin'/'Hostx64'/'x64'/'cl.exe';sdk='10.0.26100.0'
     include=[vs/'include',kits/'Include'/sdk/'ucrt',kits/'Include'/sdk/'shared',kits/'Include'/sdk/'um']
@@ -2503,8 +2503,14 @@ def test_checked_dispatch():
         if result['timed_out'] or result['returncode']!=expected:raise WorkSafeError('dispatch test failed: '+name)
     return {'build':built,'tests':results}
 
+def _msvc_dir():
+    """The newest MSVC toolset installed (a Visual Studio update replaces the versioned folder)."""
+    tools=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio'/'18'/'Community'/'VC'/'Tools'/'MSVC'
+    versions=sorted((d for d in tools.glob('*') if (d/'bin'/'Hostx64'/'x64'/'cl.exe').is_file()),key=lambda d:tuple(int(x) for x in d.name.split('.') if x.isdigit()))
+    return versions[-1] if versions else tools/'14.51.36231'
+
 def _msvc_env():
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio'/'18'/'Community'/'VC'/'Tools'/'MSVC'/'14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits'/'10'
     cl=vs/'bin'/'Hostx64'/'x64'/'cl.exe';sdk='10.0.26100.0'
     include=[vs/'include',kits/'Include'/sdk/'ucrt',kits/'Include'/sdk/'shared',kits/'Include'/sdk/'um']
@@ -2642,7 +2648,7 @@ def compare_input_native():
         raise WorkSafeError('input candidate source mismatch')
     prefix='#define RECOMP_GENERATED_CODE\n#include "recomp_types.h"\n#include "checked_memory_adapter.h"\n#include "checked_dispatch_adapter.h"\nvoid sub_00644098(void);\nvoid sub_0060F110(void);\n'
     if (folder/'input_precise_unit.c').read_text(encoding='utf-8')!=prefix+adapted+'\n'+t_source+'\n':raise WorkSafeError('input unit differs from verified candidates')
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio'/'18'/'Community'/'VC'/'Tools'/'MSVC'/'14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits'/'10';cl=vs/'bin'/'Hostx64'/'x64'/'cl.exe';sdk='10.0.26100.0'
     include=[vs/'include',kits/'Include'/sdk/'ucrt',kits/'Include'/sdk/'shared',kits/'Include'/sdk/'um'];lib=[vs/'lib'/'x64',kits/'Lib'/sdk/'ucrt'/'x64',kits/'Lib'/sdk/'um'/'x64']
     if not cl.is_file() or not all(p.is_dir() for p in include+lib):raise WorkSafeError('MSVC or SDK missing')
@@ -2676,7 +2682,7 @@ def compare_graphics_native(precise=False,modes=False,multi=False):
         sources[0]=adapted
     expected='#define RECOMP_GENERATED_CODE\n#include "recomp_types.h"\n#include "checked_memory_adapter.h"\n#include "checked_dispatch_adapter.h"\nvoid sub_0064408C(void);\n'+'\n'.join(sources)+'\n'
     if (folder/('graphics_precise_unit.c' if precise else 'graphics_checked_unit.c')).read_text(encoding='utf-8')!=expected:raise WorkSafeError('unit differs from verified candidates')
-    vs=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Microsoft Visual Studio'/'18'/'Community'/'VC'/'Tools'/'MSVC'/'14.51.36231'
+    vs=_msvc_dir()
     kits=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Windows Kits'/'10';cl=vs/'bin'/'Hostx64'/'x64'/'cl.exe';sdk='10.0.26100.0'
     include=[vs/'include',kits/'Include'/sdk/'ucrt',kits/'Include'/sdk/'shared',kits/'Include'/sdk/'um'];lib=[vs/'lib'/'x64',kits/'Lib'/sdk/'ucrt'/'x64',kits/'Lib'/sdk/'um'/'x64']
     if not cl.is_file() or not all(p.is_dir() for p in include+lib):raise WorkSafeError('MSVC or SDK missing')

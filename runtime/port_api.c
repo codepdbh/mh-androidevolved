@@ -114,6 +114,7 @@ struct mh_port {
     uint8_t keys[256], mouse_buttons[8];       /* live input (DIK scan codes; mouse buttons) */
     uint8_t keys_delivered[256];               /* keyboard state already posted as messages */
     volatile int32_t mouse_dx, mouse_dy;       /* live mouse motion not yet read by the game */
+    volatile int32_t mouse_dz;                 /* live wheel motion (120 a notch, forward positive) */
     mh_port_key_span script[64]; unsigned nscript;
     mh_port_renderer renderer; int has_renderer; struct com_obj *device;
     mh_port_audio audio; int has_audio;
@@ -320,8 +321,8 @@ static uint32_t dev_get_state(mh_port *P, com_obj *o, const uint32_t *a, int *h)
     if (!o->has_format || a[1] != o->format) return DIERR_INVALIDPARAM;
     zero(P, a[2], a[1]);
     if (!o->keyboard && (a[1] == 16 || a[1] == 20)) {   /* DIMOUSESTATE(2): lX, lY (live motion), buttons at +12 (script codes 0x100 + n) */
-        int32_t dx = P->mouse_dx, dy = P->mouse_dy, sx = 0, sy = 0;
-        P->mouse_dx -= dx; P->mouse_dy -= dy;
+        int32_t dx = P->mouse_dx, dy = P->mouse_dy, dz = P->mouse_dz, sx = 0, sy = 0;
+        P->mouse_dx -= dx; P->mouse_dy -= dy; P->mouse_dz -= dz;
         for (unsigned i = 0; i < P->nscript; i++) {   /* scripted motion: 0x200 +X, 0x201 -X, 0x202 +Y, 0x203 -Y */
             unsigned k = P->script[i].key;
             if (k < 0x200 || k > 0x203 || P->frames < P->script[i].from || P->frames >= P->script[i].to) continue;
@@ -330,6 +331,7 @@ static uint32_t dev_get_state(mh_port *P, com_obj *o, const uint32_t *a, int *h)
         }
         dx += sx; dy += sy;
         if (dx || dy) { w32(P, a[2], (uint32_t)dx); w32(P, a[2] + 4, (uint32_t)dy); }
+        if (dz) w32(P, a[2] + 8, (uint32_t)dz);   /* lZ: the wheel (the game's INVENTORY UP / DOWN) */
         for (unsigned b = 0; b < a[1] - 12; b++) {
             int down = P->mouse_buttons[b & 7] != 0;
             for (unsigned i = 0; i < P->nscript && !down; i++)
@@ -1793,6 +1795,7 @@ void mh_port_set_clock(mh_port *P, uint64_t (*now_ms)(void *user), void *user) {
 uint64_t mh_port_rdtsc(mh_port *P) { return P->clock * 1000000u + ++P->tsc_reads; }
 unsigned mh_port_frames(const mh_port *P) { return P->frames; }
 void mh_port_mouse_move(mh_port *P, int dx, int dy) { P->mouse_dx += dx; P->mouse_dy += dy; }
+void mh_port_mouse_wheel(mh_port *P, int dz) { P->mouse_dz += dz; }
 void mh_port_set_save_readonly(mh_port *P, int readonly) { P->save_readonly = readonly != 0; }
 void mh_port_set_save_dir(mh_port *P, const char *dir) { snprintf(P->save_dir, sizeof P->save_dir, "%s", dir ? dir : ""); }
 void mh_port_set_language(mh_port *P, uint32_t langid) { P->langid = langid & 0xffff; }
