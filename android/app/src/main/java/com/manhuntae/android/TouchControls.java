@@ -25,7 +25,7 @@ import java.io.InputStream;
  * turns the camera (mouse motion) and a tap is a left click (it also skips movies).
  * Keys reach the port as DirectInput scan codes (mouse buttons as 0x100 + n).
  * Buttons are drawn with the project's own icons (assets/touch_hud, see design/touch_hud), normal
- * and pressed; a missing icon falls back to a labelled circle.
+ * and pressed; a missing icon falls back to a labelled circle. Each has its action's name under it.
  */
 final class TouchControls extends View {
     interface Input {
@@ -44,7 +44,7 @@ final class TouchControls extends View {
     private static final class Button {
         final String label, icon; final int key; final float radius; final boolean toggle; float x, y, scale = 1; int pressed; boolean latched;
         Bitmap normal, down;
-        Button(String label, String icon, int key, float radius, boolean toggle) { this.label = label; this.icon = icon; this.key = key; this.radius = radius; this.toggle = toggle; }
+        Button(String icon, int key, float radius, boolean toggle, String label) { this.label = label; this.icon = icon; this.key = key; this.radius = radius; this.toggle = toggle; }
     }
     private final Button[] buttons;
     private final Input input;
@@ -78,28 +78,64 @@ final class TouchControls extends View {
     private static final int NONE = -3, STICK = -2;
     private float itemRadius(int i) { return i == STICK ? 70 * density * stickScale : buttons[i].radius * density * buttons[i].scale; }
 
-    TouchControls(Context context, Input input) {
+    /** Captions: the name of each action in small letters under its button, in the language chosen in
+     *  the launcher; the editor has a switch to show or hide them (kept apart from the layout reset). */
+    private static final String CAPTIONS = "captions";
+    private static final float CAPTION_SIZE = 9;
+    private final int language;   // index in GameActivity.LANGUAGES
+    private boolean captions;
+    private final Paint caption = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final String moveText, editText, resetText, captionsOn, captionsOff; private final String[] hint;
+    /** The text for the chosen language; the arguments follow GameActivity.LANGUAGES (en, es, fr, de, it). */
+    private String tr(String... texts) { return texts[language]; }
+
+    TouchControls(Context context, int langid, Input input) {
         super(context);
         this.input = input;
+        int index = 0;
+        for (int i = 0; i < GameActivity.LANGUAGES.length; i++) if (GameActivity.LANGUAGES[i] == langid) index = i;
+        language = index;
+        moveText = tr("Move", "Moverse", "Bouger", "Bewegen", "Muovi");
+        editText = tr("Edit", "Editar", "Modifier", "Bearbeiten", "Modifica");
+        resetText = tr("Reset", "Restablecer", "Réinitialiser", "Zurücksetzen", "Ripristina");
+        captionsOn = tr("Labels: on", "Textos: sí", "Textes : oui", "Texte: an", "Testi: sì");
+        captionsOff = tr("Labels: off", "Textos: no", "Textes : non", "Texte: aus", "Testi: no");
+        hint = tr("Drag to move, pinch to resize\nTap the pencil to finish",
+                "Arrastra para mover, pellizca para cambiar el tamaño\nToca el lápiz para terminar",
+                "Glisser pour déplacer, pincer pour redimensionner\nToucher le crayon pour terminer",
+                "Ziehen zum Verschieben, Finger spreizen für die Größe\nZum Beenden den Stift antippen",
+                "Trascina per spostare, pizzica per ridimensionare\nTocca la matita per finire").split("\n");
         density = context.getResources().getDisplayMetrics().density;
         buttons = new Button[]{
-            new Button("Atacar", "attack_light", MOUSE_LEFT, 40, false), new Button("Ataque 2", "attack_heavy", MOUSE_RIGHT, 32, false),
-            new Button("Usar", "interact", SPACE, 32, false), new Button("Correr", "run", SHIFT, 30, false),
-            new Button("Sigilo", "sneak_toggle", LCTRL, 30, true), new Button("Atrás", "pause", ESCAPE, 26, false),
-            new Button("OK", "confirm", ENTER, 26, false), new Button("Mirar", "look_back", F, 24, false),
-            new Button("Inv.", "inventory", TAB, 24, false), new Button("Rec.", "reload", R, 24, false),
+            new Button("attack_light", MOUSE_LEFT, 40, false, tr("Attack", "Atacar", "Attaquer", "Angriff", "Attacca")),
+            new Button("attack_heavy", MOUSE_RIGHT, 32, false, tr("Attack 2", "Ataque 2", "Attaque 2", "Angriff 2", "Attacco 2")),
+            new Button("interact", SPACE, 32, false, tr("Use", "Usar", "Utiliser", "Benutzen", "Usa")),
+            new Button("run", SHIFT, 30, false, tr("Run", "Correr", "Courir", "Rennen", "Corri")),
+            new Button("sneak_toggle", LCTRL, 30, true, tr("Sneak", "Sigilo", "Discrétion", "Schleichen", "Furtivo")),
+            new Button("pause", ESCAPE, 26, false, tr("Pause", "Pausa", "Pause", "Pause", "Pausa")),
+            new Button("confirm", ENTER, 26, false, tr("Accept", "Aceptar", "Accepter", "Bestätigen", "Accetta")),
+            new Button("look_back", F, 24, false, tr("Look back", "Mirar atrás", "Regard arr.", "Umsehen", "Guarda dietro")),
+            new Button("inventory", TAB, 24, false, tr("Inventory", "Inventario", "Inventaire", "Inventar", "Inventario")),
+            new Button("reload", R, 24, false, tr("Reload", "Recargar", "Recharger", "Nachladen", "Ricarica")),
             // the game's INVENTORY UP / DOWN are the wheel only: previous / next weapon
-            new Button("Arma -", "weapon_previous", WHEEL_UP, 24, false), new Button("Arma +", "weapon_next", WHEEL_DOWN, 24, false),
-            new Button("1", "weapon_slot_1", KEY_1, 18, false), new Button("2", "weapon_slot_2", KEY_2, 18, false),
-            new Button("3", "weapon_slot_3", KEY_3, 18, false), new Button("4", "weapon_slot_4", KEY_4, 18, false),
-            new Button("Asomar I", "peek_left", Q, 22, false), new Button("Asomar D", "peek_right", E, 22, false),
-            new Button("1ª persona", "first_person", X, 22, false),
+            new Button("weapon_previous", WHEEL_UP, 24, false, tr("Prev. weapon", "Arma anterior", "Arme préc.", "Waffe zurück", "Arma prec.")),
+            new Button("weapon_next", WHEEL_DOWN, 24, false, tr("Next weapon", "Arma siguiente", "Arme suiv.", "Waffe vor", "Arma succ.")),
+            new Button("weapon_slot_1", KEY_1, 18, false, tr("Item 1", "Objeto 1", "Objet 1", "Objekt 1", "Oggetto 1")),
+            new Button("weapon_slot_2", KEY_2, 18, false, tr("Item 2", "Objeto 2", "Objet 2", "Objekt 2", "Oggetto 2")),
+            new Button("weapon_slot_3", KEY_3, 18, false, tr("Item 3", "Objeto 3", "Objet 3", "Objekt 3", "Oggetto 3")),
+            new Button("weapon_slot_4", KEY_4, 18, false, tr("Item 4", "Objeto 4", "Objet 4", "Objekt 4", "Oggetto 4")),
+            new Button("peek_left", Q, 22, false, tr("Peek left", "Asomar izq.", "Pencher g.", "Links lugen", "Sporgi sin.")),
+            new Button("peek_right", E, 22, false, tr("Peek right", "Asomar der.", "Pencher d.", "Rechts lugen", "Sporgi des.")),
+            new Button("first_person", X, 22, false, tr("First person", "1.ª persona", "1re personne", "Ego-Sicht", "1ª persona")),
         };
         for (Button b : buttons) { b.normal = icon(context, b.icon + "_normal"); b.down = icon(context, b.icon + "_pressed"); }
         stickBase = icon(context, "joystick_base_normal"); knobNormal = icon(context, "joystick_knob_normal"); knobDown = icon(context, "joystick_knob_pressed");
         bitmapPaint.setAlpha(200);   /* the HUD under the buttons stays visible */
         editIcon = icon(context, "hud_editor_normal"); editIconOn = icon(context, "hud_editor_pressed"); resetIcon = icon(context, "reset_layout_normal");
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        captions = prefs.getBoolean(CAPTIONS, true);
+        caption.setTextAlign(Paint.Align.CENTER); caption.setTextSize(CAPTION_SIZE * density); caption.setColor(Color.argb(215, 240, 240, 230));
+        caption.setShadowLayer(2 * density, 0, 0, Color.BLACK);   // legible over bright scenes
         fill.setStyle(Paint.Style.FILL);
         ring.setStyle(Paint.Style.STROKE); ring.setStrokeWidth(2 * density); ring.setColor(Color.argb(95, 230, 230, 220));   // light: the HUD (bottom right) shows through
         text.setColor(Color.argb(150, 240, 240, 230)); text.setTextAlign(Paint.Align.CENTER); text.setFakeBoldText(true);
@@ -166,7 +202,10 @@ final class TouchControls extends View {
                 return;
             }
             if (near(x, y, editX, editY, 30 * density)) { editing = false; editSel = NONE; saveLayout(); invalidate(); return; }
-            if (near(x, y, resetX, resetY, 30 * density)) { prefs.edit().clear().apply(); defaults(viewW, viewH); invalidate(); return; }
+            if (near(x, y, resetX, resetY, 30 * density)) { prefs.edit().clear().putBoolean(CAPTIONS, captions).apply(); defaults(viewW, viewH); invalidate(); return; }
+            if (Math.abs(x - captionsX()) <= SWITCH_W * density && Math.abs(y - editY) <= 24 * density) {
+                captions = !captions; prefs.edit().putBoolean(CAPTIONS, captions).apply(); invalidate(); return;
+            }
             int b = hit(x, y);
             if (b >= 0) editSel = b; else if (near(x, y, stickX, stickY, stickRadius)) editSel = STICK; else editSel = NONE;
             if (editSel != NONE) {
@@ -188,6 +227,15 @@ final class TouchControls extends View {
         } else if (action == MotionEvent.ACTION_POINTER_UP) {
             pinchDist = 0;
         }
+    }
+    /** The captions switch sits between the pencil and the reset button; half its width, in dp. */
+    private static final float SWITCH_W = 50;
+    private float captionsX() { return (editX + resetX) / 2; }
+    /** A caption under a round control, kept inside the view (above the control if there is no room). */
+    private void drawCaption(Canvas canvas, String s, float x, float y, float r) {
+        float size = caption.getTextSize(), half = caption.measureText(s) / 2 + 2 * density, base = y + r + size;
+        if (base > viewH - 2 * density) base = y - r - 3 * density;
+        canvas.drawText(s, Math.max(half, Math.min(viewW - half, x)), base, caption);
     }
     /** Releases everything held, so the game sees no stuck key when editing starts. */
     private void releaseAll() {
@@ -219,8 +267,15 @@ final class TouchControls extends View {
             fill.setColor(on ? Color.argb(120, 200, 60, 50) : Color.argb(25, 20, 20, 20));
             float r = b.radius * density * b.scale;
             canvas.drawCircle(b.x, b.y, r, fill); canvas.drawCircle(b.x, b.y, r, ring);
+            if (captions) continue;   // the name goes under it
             text.setTextSize((b.label.length() > 4 ? 12 : 14) * density);
             canvas.drawText(b.label, b.x, b.y + text.getTextSize() / 3, text);
+        }
+        if (captions) {
+            drawCaption(canvas, moveText, stickX, stickY, stickRadius);
+            for (Button b : buttons) drawCaption(canvas, b.label, b.x, b.y, b.radius * density * b.scale);
+            drawCaption(canvas, editText, editX, editY, 22 * density);
+            if (editing) drawCaption(canvas, resetText, resetX, resetY, 22 * density);
         }
         Bitmap ed = editing && editIconOn != null ? editIconOn : editIcon;
         if (ed != null) drawIcon(canvas, ed, editX, editY, 22 * density);
@@ -231,7 +286,13 @@ final class TouchControls extends View {
             for (Button b : buttons) canvas.drawCircle(b.x, b.y, b.radius * density * b.scale, ring);
             ring.setColor(Color.argb(95, 230, 230, 220));
             text.setTextSize(14 * density); text.setColor(Color.argb(230, 240, 240, 230));
-            canvas.drawText("Editar controles: arrastra para mover, pellizca para cambiar el tamaño, toca el lápiz para terminar", viewW / 2f, 80 * density, text);
+            for (int i = 0; i < hint.length; i++) canvas.drawText(hint[i], viewW / 2f, (100 + 18 * i) * density, text);
+            float cx = captionsX(), w = SWITCH_W * density, h = 16 * density;
+            dst.set(cx - w, editY - h, cx + w, editY + h);
+            fill.setColor(captions ? Color.argb(190, 150, 45, 38) : Color.argb(170, 30, 30, 30));
+            canvas.drawRoundRect(dst, h, h, fill); canvas.drawRoundRect(dst, h, h, ring);
+            text.setTextSize(12 * density);
+            canvas.drawText(captions ? captionsOn : captionsOff, cx, editY + text.getTextSize() / 3, text);
             text.setColor(Color.argb(150, 240, 240, 230));
         }
     }

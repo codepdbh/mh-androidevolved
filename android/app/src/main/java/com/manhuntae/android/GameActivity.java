@@ -71,7 +71,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.addView(view);
         if (getIntent().getBooleanExtra(EXTRA_CONTROLS, true)) {
-            root.addView(new TouchControls(this, new TouchControls.Input() {
+            root.addView(new TouchControls(this, getIntent().getIntExtra(EXTRA_LANGID, LANGUAGES[0]), new TouchControls.Input() {
                 @Override public void key(int scanCode, boolean down) { if (started) nativeKey(scanCode, down); }
                 @Override public void mouseMove(int dx, int dy) { if (started) nativeMouseMove(dx, dy); }
                 @Override public void mouseWheel(int dz) { if (started) nativeMouseWheel(dz); }

@@ -24,6 +24,10 @@ Las teclas son las predeterminadas de la pantalla REMAP CONTROLS del juego. Cada
 
 Un toque de un solo fotograma basta para atacar y para cambiar de arma.
 
+## Textos de los botones
+
+Debajo de cada control aparece en letra pequeña el nombre de su acción, en el idioma elegido en el launcher (inglés, español, francés, alemán o italiano). El lápiz abre el editor, donde el botón «Textos: sí/no» los muestra u oculta; la elección se guarda y restablecer la posición de los botones no la cambia. Con la disposición predeterminada, una simulación en el PC con las medidas del S25 y del Redmi Note 8 no encontró solapes en ningún idioma; falta verlo en el teléfono.
+
 ## Límites
 
 - **Con una sola arma no hay cambio.** Las armas verdes (bolsa, cristal, alambre) comparten casilla: al recoger una se sustituye la anterior. En el primer nivel solo hay armas verdes, así que los botones de arma no cambian nada hasta tener una de otro color.
