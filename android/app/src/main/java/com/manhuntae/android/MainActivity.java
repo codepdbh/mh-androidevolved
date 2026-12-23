@@ -194,7 +194,7 @@ public final class MainActivity extends Activity {
         checksList.removeAllViews();
         File exe = new File(root, "manhunt.exe");
         boolean hasExe = allowed && exe.isFile();
-        addCheck(hasExe ? "manhunt.exe" + (exeState.isEmpty() ? "" : " · " + exeState) : tr("Falta manhunt.exe"), hasExe && !exeState.equals(tr("versión desconocida")), hasExe);
+        addCheck(hasExe ? "manhunt.exe" + (exeState.isEmpty() ? "" : " · " + exeState) : tr("Falta manhunt.exe"), hasExe && !exeState.equals(tr("versión desconocida")), !hasExe);
         StringBuilder missing = new StringBuilder();
         for (String folder : FOLDERS)
             if (!(allowed && new File(root, folder).isDirectory())) missing.append(missing.length() == 0 ? "" : ", ").append(folder);
@@ -433,7 +433,7 @@ public final class MainActivity extends Activity {
                 Diagnostics.Issue issue = Diagnostics.issue(this, kind, title, description, problem);
                 main.post(() -> {
                     refresh();
-                    try {
+                    if (issue.log != null) try {
                         ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("log", issue.log));
                     } catch (RuntimeException ignored) { }   // only a convenience: a longer log, if a developer asks for it
                     openUrl(issue.uri);

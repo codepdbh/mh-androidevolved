@@ -56,22 +56,21 @@ final class Diagnostics {
                 }
             } catch (RuntimeException ignored) { }
         }
-        String stop = lastStop();
+        String stop = lastStop(context);
         if (stop != null && !stop.equals(prefs.getString("stop_seen", ""))) return Lang.t(context, "El juego se detuvo en una parte aún no traducida");
         return null;
     }
     static void acknowledge(Context context) {
-        String stop = lastStop();
+        String stop = lastStop(context);
         context.getSharedPreferences(PREFS, 0).edit().putLong("crash_seen", System.currentTimeMillis())
                 .putString("stop_seen", stop == null ? "" : stop).apply();
     }
-    /** The newest "guest stopped" line still in the log (its time and pid make it unique), or null. */
-    private static String lastStop() {
+    /** The stop line of the newest session (its time and pid make it unique), or null. Read from the game's own
+     *  log file (GameLog), else from logcat. */
+    private static String lastStop(Context context) {
         String found = null;
-        try {
-            for (String line : new String(logcat(0, "mh_game:W", "*:S"), StandardCharsets.UTF_8).split("\n"))
-                if (line.contains("guest stopped")) found = line.trim();
-        } catch (IOException ignored) { }
+        for (String line : GameLog.session(context, null).split("\n"))
+            if (line.contains("guest stopped") || line.contains("guest fault")) found = line.trim();
         return found;
     }
 
@@ -91,10 +90,11 @@ final class Diagnostics {
         return Math.round(info.totalMem / 1073741824.0 * 10) / 10.0 + " GB";
     }
 
-    // Lines that explain a stop or a crash.
+    // Lines that explain a stop or a crash (game_runner.c, port_api.c, game_jni.c, Android's crash lines).
     private static final Pattern KEY_LINE = Pattern.compile(
-            "guest stopped|game run ended|unresolved|not translated|missing|failed|unavailable|cannot|error|Fatal signal|abort"
-            + "| [EF] (?!libc|DEBUG)|#[0-9]{2} pc [0-9a-f]+ ", Pattern.CASE_INSENSITIVE);
+            "guest stopped|guest fault|dispatch fault|game run ended|WinMain returned|left esp|cannot open|\\(return 0x|port: "
+            + "|unresolved|not translated|missing|failed|unavailable|error|Fatal signal|abort"
+            + "| [EF] |#[0-9]{2} pc [0-9a-f]+ ", Pattern.CASE_INSENSITIVE);
     // Per-frame chatter.
     private static final Pattern NOISE = Pattern.compile("draw kind=|dumped |touch |perf 120");
     // GitHub refuses the new-issue link past roughly 8 KB once it is URL-encoded.
@@ -133,19 +133,17 @@ final class Diagnostics {
     /** The error lines of the last session, its last performance line and its last lines. */
     private static final class ErrorLog {
         final List<String> errors, tail; final String perf;
-        ErrorLog() {
+        ErrorLog(Context context, String problem) {
             List<String> key = new ArrayList<>(), rest = new ArrayList<>();
-            String lastPerf = null, log;
-            try { log = new String(logcat(0, "mh_game:I", "mh_runtime:I", "AndroidRuntime:E", "DEBUG:F", "libc:F", "*:S"), StandardCharsets.UTF_8); }
-            catch (IOException error) { log = error.toString(); }
-            // Only the newest session: from its "GL:" line on.
-            int start = log.lastIndexOf(" GL: ");
-            if (start > 0) log = log.substring(log.lastIndexOf('\n', start) + 1);
+            String lastPerf = null, log = GameLog.session(context, problem);
+            // Android's own lines about a crash (the dump comes from another process, so it is not in the game's file).
+            try { log += new String(logcat(0, "AndroidRuntime:E", "DEBUG:F", "libc:F", "*:S"), StandardCharsets.UTF_8); }
+            catch (IOException error) { log += error + "\n"; }
             for (String line : log.split("\n")) {
                 if (line.contains("perf 120")) { lastPerf = compact(line); continue; }
                 if (NOISE.matcher(line).find()) continue;
                 if (KEY_LINE.matcher(line).find() || line.contains("AndroidRuntime") || line.contains(" DEBUG ")) key.add(compact(line));
-                else if (line.contains("mh_game")) rest.add(compact(line));
+                else if (line.contains(" mh_game")) rest.add(compact(line));   // the game's tag, not paths that name libmh_game
             }
             errors = last(distinct(key), 40); tail = distinct(rest); perf = lastPerf;
         }
@@ -164,7 +162,7 @@ final class Diagnostics {
     }
     /** kind: bug, crash, controls, graphics, performance, idea; it becomes the title prefix and a label. */
     static Issue issue(Context context, String kind, String title, String description, String problem) {
-        ErrorLog log = new ErrorLog();
+        ErrorLog log = new ErrorLog(context, problem);
         String fullTitle = "[" + kind + "] " + Build.MODEL + ": " + (title.isEmpty() ? (problem == null ? "" : problem) : title);
         int errors = log.errors.size(), tail = Math.min(log.tail.size(), 40);
         String described = description.isEmpty() ? "" : description + "\n";
@@ -176,7 +174,7 @@ final class Diagnostics {
                     + "\n_Enviado desde el launcher. No incluye archivos del juego ni partidas._\n";
             String link = ISSUES + "?title=" + encode(fullTitle) + "&labels=" + encode(label(kind)) + "&body=" + encode(body);
             if (link.length() <= URL_BUDGET || (tail == 0 && errors <= 1))
-                return new Issue(Uri.parse(link), "```\n" + log.text(40, 300) + "\n```\n");
+                return new Issue(Uri.parse(link), log.errors.isEmpty() && log.tail.isEmpty() ? null : "```\n" + log.text(40, 300) + "\n```\n");
             if (tail > 0) tail = Math.max(0, tail - 3); else --errors;
         }
     }
@@ -205,6 +203,8 @@ final class Diagnostics {
         try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(report))) {
             add(zip, "informe.txt", (summary(context) + "Fecha: " + new Date() + "\nABI: " + Arrays.toString(Build.SUPPORTED_ABIS) + "\n").getBytes(StandardCharsets.UTF_8));
             add(zip, "logcat.txt", logcat(0));
+            for (File log : GameLog.files(context)) if (log.isFile())
+                try (InputStream input = new java.io.FileInputStream(log)) { add(zip, log.getName(), readLimited(input)); }
             ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
             if (Build.VERSION.SDK_INT >= 30 && manager != null) addExitInfo(zip, manager, context);
         } catch (Exception error) { report.delete(); throw error; }
@@ -240,7 +240,7 @@ final class Diagnostics {
         return output.toByteArray();
     }
     /** This app's main and crash log buffers (all processes of our uid). */
-    private static byte[] logcat(int lines, String... filters) throws IOException {
+    static byte[] logcat(int lines, String... filters) throws IOException {
         java.lang.Process process = null;
         try {
             List<String> command = new ArrayList<>(Arrays.asList("logcat", "-d", "-b", "main", "-b", "crash", "-v", "threadtime"));

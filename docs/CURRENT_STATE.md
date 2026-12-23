@@ -18,6 +18,8 @@ El port ejecuta el arranque, el menú, las cinemáticas del motor y el primer ni
 - **Audio**: Miles (IMA ADPCM con tablas exactas), mezclador y AAudio.
 - **Entrada y guardado**: controles táctiles comprobados uno a uno en el juego (`CONTROLS.md`), con los iconos del proyecto (`assets/touch_hud`) y un editor de diseño (lápiz: mover, pellizcar para cambiar el tamaño, restaurar); partidas guardadas en el almacenamiento privado de la app, separadas de los datos originales.
 - **Curva gamma** (`SetGammaRamp`, el ajuste de BRILLO del juego) aplicada al presentar; mipmaps generados para las texturas del juego.
+- **Launcher** (0.1.0-alpha.2): comprueba la carpeta `mh-androidevolved` y la versión de `manhunt.exe`, con el idioma del launcher (es/en/pt) separado del idioma del juego. Desde él se reportan problemas: abre GitHub Issues con el texto del jugador, el dispositivo, las opciones y las líneas de error de la última partida. Esas líneas salen de `files/game.log`, que guarda el proceso del juego (`GameLog.java`). También avisa de versiones nuevas. Se probó en el Redmi Note 8 el 23-12-2026: banderas, comprobación de archivos, actualizaciones, diagnóstico y reporte, este último con una partida real y con un fallo simulado en el registro.
+- **Redmi Note 8** (Adreno 610, 4 GB): el juego arranca y llega al menú a unos 20 fps (23-12-2026, resolución de la pantalla). Falta medir la partida y probar resoluciones más bajas.
 - **Reloj**: virtual (determinista), o en tiempo real desde el launcher (opción experimental fuera de los recorridos validados).
 - **Diagnóstico** (`adb shell setprop`):
   - `debug.mh.skip`: omite categorías de dibujos.
