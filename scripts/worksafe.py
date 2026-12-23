@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 class WorkSafeError(RuntimeError): pass
 
+
 def available_memory_mb():
     if os.name != 'nt': raise WorkSafeError('Windows required')
     class MEMORYSTATUS(c.Structure):
@@ -85,26 +86,30 @@ def build_android_native_diagnostics():
     verified=_run_job([sys.executable,str(ROOT/'tools'/'verify_android_native.py')],30,'android-jni-verify',cfg,max_processes=1,memory_mb=256)
     return {'build':built,'verify':verified}
 
-def check_android_cmake():
+def check_android_cmake(abi='arm64-v8a'):
     """Configure and build the app's native CMake target with one worker."""
     import sys
     cfg=json.loads((ROOT/'config/work_safe.json').read_text(encoding='utf-8'))
     if cfg.get('enabled') is not True: raise WorkSafeError('work-safe mode required')
+    if abi not in ('arm64-v8a','armeabi-v7a'):raise WorkSafeError('unsupported Android ABI')
     if available_memory_mb()<1536: raise WorkSafeError('insufficient available RAM for CMake')
     sdk=Path(os.environ.get('LOCALAPPDATA',''))/'Android'/'Sdk'
     ndk=sdk/'ndk'/'29.0.14206865'
     cmake=sdk/'cmake'/'3.22.1'/'bin'/'cmake.exe';ninja=sdk/'cmake'/'3.22.1'/'bin'/'ninja.exe'
     toolchain=ndk/'build'/'cmake'/'android.toolchain.cmake';output=ROOT/'build'/'android-cmake-check'
+    if abi=='armeabi-v7a':output=output/abi
     if not all(p.is_file() for p in (cmake,ninja,toolchain)): raise WorkSafeError('CMake, Ninja or NDK toolchain missing')
     argv=[str(cmake),'-S',str(ROOT/'android/app/src/main/cpp'),'-B',str(output),'-G','Ninja',
           '-DCMAKE_MAKE_PROGRAM='+str(ninja),'-DCMAKE_TOOLCHAIN_FILE='+str(toolchain),
-          '-DANDROID_ABI=arm64-v8a','-DANDROID_PLATFORM=android-29','-DCMAKE_BUILD_TYPE=Debug']
-    configured=_run_job(argv,60,'android-cmake-configure',cfg,max_processes=8,memory_mb=512)
+          '-DANDROID_ABI='+abi,'-DANDROID_PLATFORM=android-29','-DCMAKE_BUILD_TYPE=Debug']
+    scope='android-cmake-armv7' if abi=='armeabi-v7a' else 'android-cmake'
+    configured=_run_job(argv,60,scope+'-configure',cfg,max_processes=8,memory_mb=512)
     if configured['returncode']!=0 or configured['timed_out']:return {'configure':configured,'build':None,'verify':None}
     if available_memory_mb()<1536:raise WorkSafeError('insufficient RAM for CMake build')
-    built=_run_job([str(cmake),'--build',str(output),'--parallel','1'],60,'android-cmake-build',cfg,max_processes=8,memory_mb=512)
+    built=_run_job([str(cmake),'--build',str(output),'--parallel','1'],60,scope+'-build',cfg,max_processes=8,memory_mb=512)
     if built['returncode']!=0 or built['timed_out']:return {'configure':configured,'build':built,'verify':None}
-    verified=_run_job([sys.executable,str(ROOT/'tools'/'verify_android_native.py'),'--cmake'],30,'android-cmake-verify',cfg,max_processes=1,memory_mb=256)
+    verify_args=['--cmake'] if abi=='arm64-v8a' else ['--cmake',abi]
+    verified=_run_job([sys.executable,str(ROOT/'tools'/'verify_android_native.py'),*verify_args],30,scope+'-verify',cfg,max_processes=1,memory_mb=256)
     return {'configure':configured,'build':built,'verify':verified}
 
 def test_jni_diagnostics_host():
@@ -1443,41 +1448,50 @@ def promote_prepared_game_library():
     (out/'built.json').write_text(json.dumps(record,indent=2)+'\n',encoding='utf-8')
     return {'library':str(lib),'sha256':record['library_sha256'],'status':'device validation attached'}
 
-def build_game_library(prepare_only=False):
+def build_game_library(prepare_only=False, *, abi='arm64-v8a'):
     """Private build of libmh_game.so: the translated boot and WinMain (runtime/game_runner.c) with the
     OpenGL ES backend, for GameActivity. prepare_only compiles without an approval record;
     it cannot be packaged until promote_prepared_game_library attaches completed S25 validation."""
     import hashlib
     cfg=json.loads((ROOT/'config/work_safe.json').read_text(encoding='utf-8'))
     if cfg.get('enabled') is not True:raise WorkSafeError('work-safe mode required')
+    if abi not in ('arm64-v8a','armeabi-v7a'):raise WorkSafeError('unsupported Android ABI')
+    experimental=abi=='armeabi-v7a'
+    if experimental and prepare_only:raise WorkSafeError('prepare_only applies to the ARM64 validation workflow')
     base=ROOT/'private/analysis/winmain';report=json.loads((base/'winmain_report.json').read_text(encoding='utf-8'))
     if hashlib.sha256((base/'winmain_unit.c').read_bytes()).hexdigest()!=report['unit_sha256']:raise WorkSafeError('winmain unit changed since lift')
-    validation=None if prepare_only else _require_validated_winmain()
+    validation=None if prepare_only or experimental else _require_validated_winmain()
     validation_hash=hashlib.sha256(validation.read_bytes()).hexdigest() if validation else None
     winmain_inputs=_winmain_input_hashes()
     inputs=_game_library_input_hashes()
     ndk=Path(os.environ.get('LOCALAPPDATA',''))/'Android/Sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/windows-x86_64';clang=ndk/'bin/clang.exe'
     includes=[str(ROOT/'private/pcrecomp/runtime/recomp32'),str(ROOT/'recomp'),str(ROOT/'runtime'),str(base)]
-    out=ROOT/'private/analysis/game/android';out.mkdir(parents=True,exist_ok=True);lib=out/'libmh_game.so'
-    # Everything at -O2: the translated parts as compiled for the S25 comparison (test_winmain), so the
-    # app runs the validated code.
+    out=ROOT/'private/analysis/game/android'
+    if experimental:out=out/abi
+    out.mkdir(parents=True,exist_ok=True)
+    lib=out/'libmh_game.so'
+    target='armv7a-linux-androideabi29' if experimental else 'aarch64-linux-android29'
+    scope='game-armv7' if experimental else 'game'
+    # Match the optimization level used by the ARM64 device comparison.
     jni_obj=out/'game_jni.o'
-    built=_run_job([str(clang),'--target=aarch64-linux-android29','--sysroot='+str(ndk/'sysroot'),'-std=gnu11','-O2','-fPIC','-c',
+    built=_run_job([str(clang),'--target='+target,'--sysroot='+str(ndk/'sysroot'),'-std=gnu11','-O2','-fPIC','-c',
                     *[x for d in includes for x in ('-I',d)],str(ROOT/'android/app/src/main/cpp/game_jni.c'),'-o',str(jni_obj)],
-                   1800,'game-jni-build',cfg,max_processes=4,memory_mb=4096)
-    if built['returncode']!=0 or built['timed_out']:raise WorkSafeError('game JNI build failed; inspect game-jni-build logs')
-    built=_run_job([str(clang),'--target=aarch64-linux-android29','--sysroot='+str(ndk/'sysroot'),'-std=gnu11','-O2','-fPIC','-shared',
+                   1800,scope+'-jni-build',cfg,max_processes=4,memory_mb=4096)
+    if built['returncode']!=0 or built['timed_out']:raise WorkSafeError('game JNI build failed; inspect '+scope+'-jni-build logs')
+    built=_run_job([str(clang),'--target='+target,'--sysroot='+str(ndk/'sysroot'),'-std=gnu11','-O2','-fPIC','-shared',
                     *[x for d in includes for x in ('-I',d)],str(jni_obj),*map(str,_winmain_parts()),'-o',str(lib),
-                    '-lGLESv3','-lEGL','-landroid','-llog','-laaudio','-lm','-Wl,-z,max-page-size=16384'],1800,'game-library-build',cfg,max_processes=4,memory_mb=6144)
-    if built['returncode']!=0 or built['timed_out']:raise WorkSafeError('game library build failed; inspect game-library-build logs')
+                    '-lGLESv3','-lEGL','-landroid','-llog','-laaudio','-lm',
+                    '-Wl,--no-undefined,-z,max-page-size=16384'],1800,scope+'-library-build',cfg,max_processes=4,memory_mb=6144)
+    if built['returncode']!=0 or built['timed_out']:raise WorkSafeError('game library build failed; inspect '+scope+'-library-build logs')
     if inputs!=_game_library_input_hashes() or winmain_inputs!=_winmain_input_hashes():
         raise WorkSafeError('game library inputs changed during compilation')
-    record={'library_sha256':hashlib.sha256(lib.read_bytes()).hexdigest(),'source_inputs':inputs,'winmain_inputs':winmain_inputs}
+    record={'abi':abi,'library_sha256':hashlib.sha256(lib.read_bytes()).hexdigest(),'source_inputs':inputs,'winmain_inputs':winmain_inputs}
     if validation:
         if validation_hash!=hashlib.sha256(_require_validated_winmain().read_bytes()).hexdigest():raise WorkSafeError('game validation changed during compilation')
         record['validation_sha256']=validation_hash
     (out/('prepared.json' if prepare_only else 'built.json')).write_text(json.dumps(record,indent=2)+'\n',encoding='utf-8')
-    return {'library':str(lib),'sha256':record['library_sha256'],'status':'compiled; device validation pending' if prepare_only else 'validated inputs',
+    return {'library':str(lib),'abi':abi,'sha256':record['library_sha256'],
+            'status':'experimental ARM32; not device validated' if experimental else 'compiled; device validation pending' if prepare_only else 'validated inputs',
             'distribution':'private: contains translated game code'}
 
 def _android_app_input_hashes():
@@ -1499,17 +1513,23 @@ def finalize_prepared_apk():
     destination=out/'diagnostic-debug.apk';destination.write_bytes(prepared.read_bytes())
     return {'apk':str(destination),'sha256':record['apk_sha256'],'status':'prepared APK matched completed device validation'}
 
-def build_diagnostic_apk(prepare_only=False):
-    """Build a private diagnostic APK in bounded sequential jobs, without Gradle."""
+def build_diagnostic_apk(prepare_only=False, *, abi='arm64-v8a', public_only=False):
+    """Package the default build, the private ARM32 build, or public diagnostics."""
     import sys, zipfile, xml.etree.ElementTree as ET
     cfg=json.loads((ROOT/'config/work_safe.json').read_text(encoding='utf-8'))
     if cfg.get('enabled') is not True: raise WorkSafeError('work-safe mode required')
+    if abi not in ('arm64-v8a','armeabi-v7a'):raise WorkSafeError('unsupported Android ABI')
+    experimental=abi=='armeabi-v7a'
+    if experimental and prepare_only:raise WorkSafeError('prepare_only applies to the ARM64 validation workflow')
+    if public_only and (experimental or prepare_only):raise WorkSafeError('public diagnostics require the default ARM64 ABI')
     app_inputs=_android_app_input_hashes()
     sdk=Path(os.environ.get('LOCALAPPDATA',''))/'Android'/'Sdk'; tools=sdk/'build-tools'/'35.0.0'
     java=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Android'/'Android Studio'/'jbr'/'bin'/'java.exe'
     android=sdk/'platforms'/'android-35'/'android.jar'; key=Path.home()/'.android'/'debug.keystore'
     aapt=tools/'aapt2.exe'; align=tools/'zipalign.exe'; d8=tools/'lib'/'d8.jar'; signer=tools/'lib'/'apksigner.jar'
-    lib=ROOT/'build/android-cmake-check/libmh_runtime.so'; src=ROOT/'android/app/src/main'
+    runtime_dir=ROOT/'build/android-cmake-check'
+    if experimental:runtime_dir=runtime_dir/abi
+    lib=runtime_dir/'libmh_runtime.so';src=ROOT/'android/app/src/main'
     if not all(p.is_file() for p in (java,android,key,aapt,align,d8,signer,lib)):
         raise WorkSafeError('diagnostic build prerequisites missing')
     import re as _re
@@ -1519,42 +1539,70 @@ def build_diagnostic_apk(prepare_only=False):
     native_sources=[src/'cpp/native_diagnostics.c',src/'cpp/native_selftest.c',src/'cpp/CMakeLists.txt',ROOT/'tests/test_x87_semantics.c',
                     *runtime_used,*(p.with_suffix('.h') for p in runtime_used if p.with_suffix('.h').is_file()),*list((ROOT/'recomp').glob('*.h'))]
     if any(p.stat().st_mtime>lib.stat().st_mtime for p in native_sources): raise WorkSafeError('native library may be stale; rebuild it first')
+    log_suffix='-armv7' if experimental else '-public' if public_only else ''
     def run(argv,name,seconds=120,memory=512):
         if available_memory_mb()<1024: raise WorkSafeError('insufficient available RAM; diagnostic build paused')
+        name+=log_suffix
         r=_run_job(argv,seconds,name,cfg,max_processes=1,memory_mb=memory)
         if r['timed_out'] or r['returncode']!=0: raise WorkSafeError(name+' failed; inspect its logs')
         return r
     checked=check_android_java()
     if checked['timed_out'] or checked['returncode']!=0: raise WorkSafeError('Java compilation failed')
-    compile_android_resources()
-    out=ROOT/'build/android-diagnostic-apk';out.mkdir(parents=True,exist_ok=True)
-    manifest=ET.parse(src/'AndroidManifest.xml'); root=manifest.getroot();root.set('package','com.manhuntae.android')
+    if not public_only:compile_android_resources()
+    out=ROOT/'build/android-diagnostic-apk'
+    if experimental:out=out/abi
+    if public_only:out=out/'public'
+    out.mkdir(parents=True,exist_ok=True)
+    manifest=ET.parse(src/'AndroidManifest.xml');root=manifest.getroot()
+    package='com.manhuntae.android'
+    package_suffix='.arm32' if experimental else '.diagnostics' if public_only else ''
+    root.set('package',package+package_suffix)
     ns='http://schemas.android.com/apk/res/android';ET.register_namespace('android',ns)
-    root.set('{%s}versionCode'%ns,'1');root.set('{%s}versionName'%ns,'0.1-research')
-    root.find('application').set('{%s}extractNativeLibs'%ns,'true')
-    root.find('application').set('{%s}debuggable'%ns,'true')   # private debug build: inspect saves with run-as
+    root.set('{%s}versionCode'%ns,'1')
+    version='0.1-arm32-experimental' if experimental else '0.1-diagnostics' if public_only else '0.1-research'
+    root.set('{%s}versionName'%ns,version)
+    application=root.find('application')
+    name_attr='{%s}name'%ns
+    if public_only:
+        application.set('{%s}icon'%ns,'@android:drawable/ic_menu_info_details')
+        application.attrib.pop('{%s}roundIcon'%ns,None)
+        application.set('{%s}label'%ns,'Manhunt: Android Evolved (Diagnostics)')
+        for activity in application.findall('activity'):
+            if activity.get(name_attr)=='.GameActivity':application.remove(activity)
+        for permission in root.findall('uses-permission'):
+            root.remove(permission)
+    if experimental:
+        application.set('{%s}label'%ns,'Manhunt: Android Evolved (ARM32 Experimental)')
+    if package_suffix:
+        for activity in application.findall('activity'):
+            name=activity.get(name_attr,'')
+            if name.startswith('.'):activity.set(name_attr,package+name)
+    application.set('{%s}extractNativeLibs'%ns,'true')
+    if not public_only:application.set('{%s}debuggable'%ns,'true')  # inspect saves with run-as
     manifest.write(out/'AndroidManifest.xml',encoding='utf-8',xml_declaration=True)
     unsigned=out/'resources.apk'
-    run([str(aapt),'link','-o',str(unsigned),'-I',str(android),'--manifest',str(out/'AndroidManifest.xml'),'--min-sdk-version','29','--target-sdk-version','35','-A',str(src/'assets'),str(ROOT/'build/android-resource-check/compiled.zip')],'diagnostic-aapt-link')
+    resource_inputs=[] if public_only else ['-A',str(src/'assets'),str(ROOT/'build/android-resource-check/compiled.zip')]
+    run([str(aapt),'link','-o',str(unsigned),'-I',str(android),'--manifest',str(out/'AndroidManifest.xml'),'--min-sdk-version','29','--target-sdk-version','35',*resource_inputs],'diagnostic-aapt-link')
     classes=sorted((ROOT/'build/android-java-check').rglob('*.class'))
     if not classes:raise WorkSafeError('no compiled Java classes')
     run([str(java),'-Xmx256m','-Djava.awt.headless=true','-cp',str(d8),'com.android.tools.r8.D8','--min-api','29','--output',str(out),*[str(p) for p in classes]],'diagnostic-d8')
     # Optional private payload: the translated time harness, only when its exact binary passed on the S25.
     import hashlib
     harness=ROOT/'private/analysis/candidate_time/android/time_test';validated=harness.parent/'validated.json';translated=None
-    if harness.is_file() and validated.is_file():
+    if not (experimental or public_only) and harness.is_file() and validated.is_file():
         record=json.loads(validated.read_text(encoding='utf-8'))
         if hashlib.sha256(harness.read_bytes()).hexdigest()==record.get('binary_sha256'):
             translated={'binary_sha256':record['binary_sha256'],'main_output_sha256':record['main_output_sha256'],'zero_output_sha256':record['zero_output_sha256']}
     with zipfile.ZipFile(unsigned,'a',compression=zipfile.ZIP_DEFLATED) as apk:
-        apk.write(out/'classes.dex','classes.dex');apk.write(lib,'lib/arm64-v8a/libmh_runtime.so')
+        apk.write(out/'classes.dex','classes.dex');apk.write(lib,f'lib/{abi}/libmh_runtime.so')
         if translated:
             apk.write(harness,'lib/arm64-v8a/libmhae_time_test.so')
             apk.writestr('assets/translated/time_expected.json',json.dumps(translated,indent=2)+'\n')
         # Further private payloads: each binary only if its exact hash passed on the S25.
-        for source,library,asset in (('loader/android/loader_test','libmhae_loader_test.so','loader_expected.json'),
-                                     ('allocator/android/allocator_test','libmhae_allocator_test.so','allocator_expected.json'),
-                                     ('heap/android/heap_test','libmhae_heap_test.so','heap_expected.json')):
+        private_tests=(('loader/android/loader_test','libmhae_loader_test.so','loader_expected.json'),
+                       ('allocator/android/allocator_test','libmhae_allocator_test.so','allocator_expected.json'),
+                       ('heap/android/heap_test','libmhae_heap_test.so','heap_expected.json'))
+        for source,library,asset in (() if experimental or public_only else private_tests):
             binary=ROOT/'private/analysis'/source;record_path=binary.parent/'validated.json'
             if not (binary.is_file() and record_path.is_file()):continue
             record=json.loads(record_path.read_text(encoding='utf-8'))
@@ -1562,25 +1610,48 @@ def build_diagnostic_apk(prepare_only=False):
             apk.write(binary,'lib/arm64-v8a/'+library)
             apk.writestr('assets/translated/'+asset,json.dumps({k:record[k] for k in ('binary_sha256','output_sha256')},indent=2)+'\n')
             translated=translated or {};translated[library]=True
-        game=ROOT/'private/analysis/game/android/libmh_game.so'
-        if game.is_file():
+        game_dir=ROOT/'private/analysis/game/android'
+        if experimental:
+            game=game_dir/abi/'libmh_game.so'
+            record_path=game.parent/'built.json'
+            if not game.is_file() or not record_path.is_file():raise WorkSafeError('build the ARM32 game library first')
+            record=json.loads(record_path.read_text(encoding='utf-8'))
+            if (record.get('abi')!=abi or record.get('source_inputs')!=_game_library_input_hashes()
+                or record.get('winmain_inputs')!=_winmain_input_hashes()
+                or record.get('library_sha256')!=hashlib.sha256(game.read_bytes()).hexdigest()):
+                raise WorkSafeError('ARM32 game library is stale')
+            for native in (lib,game):
+                with native.open('rb') as elf: header=elf.read(20)
+                if header[:6]!=b'\x7fELF\x01\x01' or header[16:20]!=b'\x03\x00\x28\x00':
+                    raise WorkSafeError('expected a 32-bit ARM shared library: '+native.name)
+            apk.write(game,f'lib/{abi}/libmh_game.so')
+            translated={'libmh_game.so':True}
+        elif not public_only and (game:=game_dir/'libmh_game.so').is_file():
             if prepare_only:
                 staged=json.loads((game.parent/'prepared.json').read_text(encoding='utf-8'))
                 if staged.get('source_inputs')!=_game_library_input_hashes() or staged.get('winmain_inputs')!=_winmain_input_hashes() or staged.get('library_sha256')!=hashlib.sha256(game.read_bytes()).hexdigest():
                     raise WorkSafeError('prepared game library changed')
             else:_require_current_game_library()
             apk.write(game,'lib/arm64-v8a/libmh_game.so');translated=translated or {};translated['libmh_game.so']=True
-    aligned=out/'aligned.apk'; signed=out/('prepared-debug.apk' if prepare_only else 'diagnostic-debug.apk')
+    if experimental:apk_name='manhunt-android-evolved-arm32-experimental.apk'
+    elif public_only:apk_name='manhunt-android-evolved-diagnostics-arm64.apk'
+    else:apk_name='prepared-debug.apk' if prepare_only else 'diagnostic-debug.apk'
+    aligned=out/'aligned.apk';signed=out/apk_name
     run([str(align),'-f','4',str(unsigned),str(aligned)],'diagnostic-zipalign')
-    run([str(java),'-Xmx128m','-Djava.awt.headless=true','-jar',str(signer),'sign','--ks',str(key),'--ks-pass','pass:android','--key-pass','pass:android','--out',str(signed),str(aligned)],'diagnostic-sign')
+    signing_mode=['--v1-signing-enabled','false'] if public_only else []
+    run([str(java),'-Xmx128m','-Djava.awt.headless=true','-jar',str(signer),'sign',*signing_mode,'--ks',str(key),'--ks-pass','pass:android','--key-pass','pass:android','--out',str(signed),str(aligned)],'diagnostic-sign')
     run([str(java),'-Xmx128m','-Djava.awt.headless=true','-jar',str(signer),'verify','--verbose',str(signed)],'diagnostic-sign-verify')
+    if public_only:
+        expected={'AndroidManifest.xml','resources.arsc','classes.dex','lib/arm64-v8a/libmh_runtime.so'}
+        with zipfile.ZipFile(signed) as apk:
+            if sorted(apk.namelist())!=sorted(expected):raise WorkSafeError('unexpected public APK contents')
     if app_inputs!=_android_app_input_hashes():raise WorkSafeError('Android app sources changed during packaging')
     if prepare_only:
         (out/'prepared-apk.json').write_text(json.dumps({'apk_sha256':hashlib.sha256(signed.read_bytes()).hexdigest(),
             'app_inputs':app_inputs,'status':'compiled and signed; device validation pending'},indent=2)+'\n',encoding='utf-8')
-    return {'apk':str(signed),'scope':'development game and diagnostics' if translated and translated.get('libmh_game.so') else 'diagnostic only','translated_payload':bool(translated),
-            'status':'prepared; device validation pending; not installed' if prepare_only else 'packaged',
-            'distribution':'private: contains translated game code' if translated else 'public sources only'}
+    return {'apk':str(signed),'abi':abi,'scope':'development game and diagnostics' if translated and translated.get('libmh_game.so') else 'diagnostic only','translated_payload':bool(translated),
+            'status':'experimental ARM32; not device validated' if experimental else 'prepared; device validation pending; not installed' if prepare_only else 'packaged',
+            'distribution':'public sources only' if public_only else 'private build'}
 
 def install_diagnostic_on_s25():
     """Install the diagnostic package only if its application ID is absent."""
