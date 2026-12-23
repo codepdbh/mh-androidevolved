@@ -212,7 +212,7 @@ static int init_gl(mh_gles_renderer *r) {
 static void flush(mh_gles_renderer *r);
 /* Optional timing (the app defines MH_GLES_PROFILE to a function returning nanoseconds):
  * [0] assembling vertices, [1] building GL vertices, [2] flushing batches, [3] batches flushed. */
-uint64_t mh_gles_prof[4];
+uint64_t mh_gles_prof[8];   /* [4] GPU draws, [5] buffer bytes uploaded, [6] user-pointer bytes, [7] textures uploaded */
 #ifdef MH_GLES_PROFILE
 #define PROF_NOW() MH_GLES_PROFILE()
 #else
@@ -295,7 +295,7 @@ static GLuint texture(mh_gles_renderer *r, const mh_port_texture_info *t) {
         e = &r->textures[r->ntextures++]; glGenTextures(1, &e->id);
         e->memory = t->memory[0]; e->format = t->format; e->width = t->level_width[0]; e->height = t->level_height[0];
     }
-    uint8_t *rgba = mh_d3d_decode_texture(r->mem, t);
+    uint8_t *rgba = mh_d3d_decode_texture(r->mem, t); mh_gles_prof[7]++;
     glBindTexture(GL_TEXTURE_2D, e->id);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)e->width, (GLsizei)e->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     glGenerateMipmap(GL_TEXTURE_2D);   /* distant surfaces are averaged as with Direct3D's mip levels */
@@ -402,7 +402,7 @@ static GLuint gpu_buffer(mh_gles_renderer *r, GLenum target, uint32_t memory, ui
         if (r->nbuffers == 2048) { for (unsigned i = 0; i < r->nbuffers; i++) glDeleteBuffers(1, &r->buffers[i].id); r->nbuffers = 0; }
         e = &r->buffers[r->nbuffers++]; e->memory = memory; e->length = length; glGenBuffers(1, &e->id);
     }
-    glBindBuffer(target, e->id); glBufferData(target, (GLsizeiptr)length, data, GL_STATIC_DRAW);
+    glBindBuffer(target, e->id); glBufferData(target, (GLsizeiptr)length, data, GL_STATIC_DRAW); mh_gles_prof[5] += length;
     e->version = version;
     return e->id;
 }
@@ -494,9 +494,10 @@ static int draw3d(mh_gles_renderer *r, mh_port *port, const mh_port_draw_call *c
             glBindVertexArray(r->vao3d);
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, r->ibo_up); glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(nidx * isz), idata, GL_STREAM_DRAW); ib = r->ibo_up;
         }
-        glBindBuffer(GL_ARRAY_BUFFER, r->vbo_up); glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)vbytes, vdata, GL_STREAM_DRAW); vb = r->vbo_up;
+        glBindBuffer(GL_ARRAY_BUFFER, r->vbo_up); glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)vbytes, vdata, GL_STREAM_DRAW); vb = r->vbo_up; mh_gles_prof[6] += vbytes;
     }
     flush(r);   /* the CPU batch comes first */
+    mh_gles_prof[4]++;
     glUseProgram(r->program3d); glBindVertexArray(r->vao3d);
     glBindBuffer(GL_ARRAY_BUFFER, vb);
     const char *at = (const char *)(uintptr_t)((size_t)vfirst * stride);

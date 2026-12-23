@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 class WorkSafeError(RuntimeError): pass
 
 # Version of the Android app; bump both for each GitHub release (tag vAPP_VERSION).
-APP_VERSION='0.1.0-alpha.2'; APP_VERSION_CODE=2
+APP_VERSION='0.1.0-alpha.3'; APP_VERSION_CODE=3
 
 def available_memory_mb():
     if os.name != 'nt': raise WorkSafeError('Windows required')

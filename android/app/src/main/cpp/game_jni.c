@@ -182,6 +182,8 @@ static void timed_present(void *user, mh_port *port, unsigned frame) {
                             perf.frame0 ? 120e6 / all : 0.0, perf.virt0 && virt > perf.virt0 ? 120e3 / (double)(virt - perf.virt0) : 0.0,
                             guest / 120e3, perf.draw / 120e3, (unsigned long long)(perf.draws / 120), perf.present / 120e3, perf.swap / 120e3, perf.sleep / 120e3,
                             mh_gles_prof[0] / 120e6, mh_gles_prof[1] / 120e6, mh_gles_prof[2] / 120e6, (unsigned long long)(mh_gles_prof[3] / 120));
+        __android_log_print(ANDROID_LOG_INFO, TAG, "perf gpu: %llu draws, %.0f KiB buffers, %.0f KiB user vertices, %.2f texture uploads per frame",
+                            (unsigned long long)(mh_gles_prof[4] / 120), mh_gles_prof[5] / 120 / 1024.0, mh_gles_prof[6] / 120 / 1024.0, mh_gles_prof[7] / 120.0);
         memset(mh_gles_prof, 0, sizeof mh_gles_prof);
         memset(&perf, 0, sizeof perf); perf.frame0 = now; perf.virt0 = virt;
     }
