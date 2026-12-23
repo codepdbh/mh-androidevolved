@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 class WorkSafeError(RuntimeError): pass
 
+# Version of the Android app; bump both for each GitHub release (tag vAPP_VERSION).
+APP_VERSION='0.1.0-alpha.2'; APP_VERSION_CODE=2
 
 def available_memory_mb():
     if os.name != 'nt': raise WorkSafeError('Windows required')
@@ -1558,8 +1560,9 @@ def build_diagnostic_apk(prepare_only=False, *, abi='arm64-v8a', public_only=Fal
     package_suffix='.arm32' if experimental else '.diagnostics' if public_only else ''
     root.set('package',package+package_suffix)
     ns='http://schemas.android.com/apk/res/android';ET.register_namespace('android',ns)
-    root.set('{%s}versionCode'%ns,'1')
-    version='0.1-arm32-experimental' if experimental else '0.1-diagnostics' if public_only else '0.1-research'
+    # The release version (the launcher compares it with GitHub's latest release tag).
+    root.set('{%s}versionCode'%ns,str(APP_VERSION_CODE))
+    version=APP_VERSION+('-arm32-experimental' if experimental else '-diagnostics' if public_only else '')
     root.set('{%s}versionName'%ns,version)
     application=root.find('application')
     name_attr='{%s}name'%ns

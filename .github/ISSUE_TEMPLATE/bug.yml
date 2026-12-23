@@ -1,0 +1,35 @@
+name: Reportar un problema
+description: Un fallo, cierre, problema de controles, gráficos, sonido o rendimiento. Desde el launcher (Reportar un problema) se rellena solo.
+title: "[error] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        La forma más rápida es el botón **Reportar un problema** del launcher: escribe tu texto, el modelo del móvil, las opciones y el registro técnico por ti.
+        No adjuntes archivos del juego ni partidas.
+  - type: textarea
+    id: what
+    attributes:
+      label: Qué ocurrió
+      description: Qué esperabas y qué pasó, y en qué parte del juego (menú, vídeo, escena o nivel).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducirlo
+      placeholder: "1. Pulsar JUGAR\n2. ..."
+  - type: input
+    id: device
+    attributes:
+      label: Dispositivo
+      placeholder: "Samsung Galaxy S25 Ultra, Android 16, versión 0.1.0-alpha.2 arm64"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Registro técnico
+      description: Si el launcher copió un registro más largo, pégalo aquí.
+      render: text

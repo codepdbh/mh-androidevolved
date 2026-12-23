@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Última versión (APK)
+    url: https://github.com/codepdbh/mh-androidevolved/releases/latest
+    about: Comprueba que tienes la versión más reciente antes de reportar.

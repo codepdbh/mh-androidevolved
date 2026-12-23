@@ -1,0 +1,15 @@
+name: Sugerencia
+description: Una mejora para el port (controles, opciones, rendimiento…).
+title: "[idea] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Qué propones
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Por qué ayudaría
