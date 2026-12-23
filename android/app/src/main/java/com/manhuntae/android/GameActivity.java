@@ -33,6 +33,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static native boolean nativeStart(Object surface, String exe, String dir, int frames, boolean realtime, int langid, float scale, int display, String saves);
     private static native void nativeMouseMove(int dx, int dy);
     private static native void nativeMouseWheel(int dz);
+    /** 1 in gameplay, 0 in a menu, -1 before the first frame (game_jni.c reads the game's own flag). */
+    private static native int nativeGameplay();
+    private TouchControls controls;
+    private final android.os.Handler poll = new android.os.Handler(android.os.Looper.getMainLooper());
+    /** Five times a second: the touch controls follow gameplay / menus. */
+    private final Runnable modePoll = new Runnable() {
+        @Override public void run() {
+            if (started && controls != null) controls.setGameplay(nativeGameplay() == 1);
+            poll.postDelayed(this, 200);
+        }
+    };
     /** Intent extras: internal resolution (times the game's 640x480; 0 = the screen's), display mode
      *  (0 = 4:3 with bars, 1 = stretched, 2 = widescreen), on-screen controls. */
     static final String EXTRA_SCALE = "scale", EXTRA_DISPLAY = "display", EXTRA_CONTROLS = "controls";
@@ -72,13 +83,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.addView(view);
         if (getIntent().getBooleanExtra(EXTRA_CONTROLS, true)) {
-            root.addView(new TouchControls(this, getIntent().getIntExtra(EXTRA_LANGID, LANGUAGES[0]), new TouchControls.Input() {
+            root.addView(controls = new TouchControls(this, getIntent().getIntExtra(EXTRA_LANGID, LANGUAGES[0]), new TouchControls.Input() {
                 @Override public void key(int scanCode, boolean down) { if (started) nativeKey(scanCode, down); }
                 @Override public void mouseMove(int dx, int dy) { if (started) nativeMouseMove(dx, dy); }
                 @Override public void mouseWheel(int dz) { if (started) nativeMouseWheel(dz); }
             }));
         }
         setContentView(root);
+        if (controls != null) poll.post(modePoll);
         immersive();
         if (!available()) { Toast.makeText(this, "Biblioteca del juego no incluida", Toast.LENGTH_LONG).show(); finish(); return; }
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {

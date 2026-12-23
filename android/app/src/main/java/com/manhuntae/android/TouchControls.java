@@ -43,10 +43,18 @@ final class TouchControls extends View {
 
     private static final class Button {
         final String label, icon; final int key; final float radius; final boolean toggle; float x, y, scale = 1; int pressed; boolean latched;
+        /** Where it shows: GAME (in a level), MENU, or both; menuLabel replaces the caption in menus. */
+        int mode = GAME; String menuLabel;
         Bitmap normal, down;
         Button(String icon, int key, float radius, boolean toggle, String label) { this.label = label; this.icon = icon; this.key = key; this.radius = radius; this.toggle = toggle; }
     }
     private final Button[] buttons;
+    /** Gameplay or menus (GameActivity polls the game's flag): in menus only the arrows, Accept, Back and the
+     *  mouse (drag = cursor, tap = click); in gameplay the stick and the action buttons. */
+    private static final int GAME = 1, MENU = 2, BOTH = 3;
+    private boolean gameplay;
+    private boolean visible(int i) { return (buttons[i].mode & (gameplay ? GAME : MENU)) != 0; }
+    private static Button in(int mode, Button b) { b.mode = mode; return b; }
     private final Input input;
     private final float density;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), ring = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -112,8 +120,8 @@ final class TouchControls extends View {
             new Button("interact", SPACE, 32, false, tr("Use", "Usar", "Utiliser", "Benutzen", "Usa")),
             new Button("run", SHIFT, 30, false, tr("Run", "Correr", "Courir", "Rennen", "Corri")),
             new Button("sneak_toggle", LCTRL, 30, true, tr("Sneak", "Sigilo", "Discrétion", "Schleichen", "Furtivo")),
-            new Button("pause", ESCAPE, 26, false, tr("Pause", "Pausa", "Pause", "Pause", "Pausa")),
-            new Button("confirm", ENTER, 26, false, tr("Accept", "Aceptar", "Accepter", "Bestätigen", "Accetta")),
+            in(BOTH, new Button("pause", ESCAPE, 26, false, tr("Pause", "Pausa", "Pause", "Pause", "Pausa"))),
+            in(BOTH, new Button("confirm", ENTER, 26, false, tr("Accept", "Aceptar", "Accepter", "Bestätigen", "Accetta"))),
             new Button("look_back", F, 24, false, tr("Look back", "Mirar atrás", "Regard arr.", "Umsehen", "Guarda dietro")),
             new Button("inventory", TAB, 24, false, tr("Inventory", "Inventario", "Inventaire", "Inventar", "Inventario")),
             new Button("reload", R, 24, false, tr("Reload", "Recargar", "Recharger", "Nachladen", "Ricarica")),
@@ -127,7 +135,13 @@ final class TouchControls extends View {
             new Button("peek_left", Q, 22, false, tr("Peek left", "Asomar izq.", "Pencher g.", "Links lugen", "Sporgi sin.")),
             new Button("peek_right", E, 22, false, tr("Peek right", "Asomar der.", "Pencher d.", "Rechts lugen", "Sporgi des.")),
             new Button("first_person", X, 22, false, tr("First person", "1.ª persona", "1re personne", "Ego-Sicht", "1ª persona")),
+            // menus: the arrow keys
+            in(MENU, new Button("nav_up", UP, 30, false, tr("Up", "Arriba", "Haut", "Hoch", "Su"))),
+            in(MENU, new Button("nav_down", DOWN, 30, false, tr("Down", "Abajo", "Bas", "Runter", "Giù"))),
+            in(MENU, new Button("nav_left", LEFT, 30, false, tr("Left", "Izquierda", "Gauche", "Links", "Sinistra"))),
+            in(MENU, new Button("nav_right", RIGHT, 30, false, tr("Right", "Derecha", "Droite", "Rechts", "Destra"))),
         };
+        buttons[5].menuLabel = tr("Back", "Atrás", "Retour", "Zurück", "Indietro");
         for (Button b : buttons) { b.normal = icon(context, b.icon + "_normal"); b.down = icon(context, b.icon + "_pressed"); }
         stickBase = icon(context, "joystick_base_normal"); knobNormal = icon(context, "joystick_knob_normal"); knobDown = icon(context, "joystick_knob_pressed");
         bitmapPaint.setAlpha(200);   /* the HUD under the buttons stays visible */
@@ -168,6 +182,9 @@ final class TouchControls extends View {
         place(16, 40 * d, h - 215 * d);                // Peek left, above the stick
         place(17, 104 * d, h - 215 * d);               // Peek right
         place(18, 186 * d, 46 * d);                    // First person, next to Reload
+        float cy = stickY - 14 * d, arm = 72 * d;      // menu arrows: a cross where the stick is, wide enough for the captions
+        place(19, stickX, cy - arm); place(20, stickX, cy + arm);
+        place(21, stickX - arm, cy); place(22, stickX + arm, cy);
     }
     private void place(int i, float x, float y) { buttons[i].x = x; buttons[i].y = y; }
     /** The name a button is saved under: its icon's, except the second attack, first drawn as target_lock. */
@@ -207,7 +224,7 @@ final class TouchControls extends View {
                 captions = !captions; prefs.edit().putBoolean(CAPTIONS, captions).apply(); invalidate(); return;
             }
             int b = hit(x, y);
-            if (b >= 0) editSel = b; else if (near(x, y, stickX, stickY, stickRadius)) editSel = STICK; else editSel = NONE;
+            if (b >= 0) editSel = b; else if (gameplay && near(x, y, stickX, stickY, stickRadius)) editSel = STICK; else editSel = NONE;
             if (editSel != NONE) {
                 editPointer = e.getPointerId(i);
                 editDx = (editSel == STICK ? stickX : buttons[editSel].x) - x; editDy = (editSel == STICK ? stickY : buttons[editSel].y) - y;
@@ -244,6 +261,15 @@ final class TouchControls extends View {
         owner.clear(); mouse.clear();
     }
 
+    /** Switches between gameplay and menu controls; whatever is held is released first. UI thread. */
+    void setGameplay(boolean on) {
+        if (on == gameplay) return;
+        releaseAll();
+        for (Button b : buttons) if (b.latched) { b.latched = false; input.key(b.key, false); }
+        gameplay = on; editSel = NONE;
+        invalidate();
+    }
+
     /** The window lost the focus (a dialog, the notification shade): nothing may stay held, Sneak included. */
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
@@ -254,13 +280,17 @@ final class TouchControls extends View {
     }
 
     @Override protected void onDraw(Canvas canvas) {
-        // stick
-        if (stickBase != null) drawIcon(canvas, stickBase, stickX, stickY, stickRadius);
+        // stick (gameplay only)
+        if (!gameplay) { /* menus: no stick */ }
+        else if (stickBase != null) drawIcon(canvas, stickBase, stickX, stickY, stickRadius);
         else { fill.setColor(Color.argb(55, 20, 20, 20)); canvas.drawCircle(stickX, stickY, stickRadius, fill); canvas.drawCircle(stickX, stickY, stickRadius, ring); }
         Bitmap knob = stickPointer >= 0 ? knobDown : knobNormal;
-        if (knob != null) drawIcon(canvas, knob, knobX, knobY, 34 * density * stickScale);
+        if (!gameplay) { }
+        else if (knob != null) drawIcon(canvas, knob, knobX, knobY, 34 * density * stickScale);
         else { fill.setColor(stickPointer >= 0 ? Color.argb(150, 200, 60, 50) : Color.argb(90, 200, 200, 190)); canvas.drawCircle(knobX, knobY, 28 * density, fill); }
-        for (Button b : buttons) {
+        for (int i = 0; i < buttons.length; i++) {
+            if (!visible(i)) continue;
+            Button b = buttons[i];
             boolean on = b.pressed > 0 || b.latched;
             Bitmap bmp = on && b.down != null ? b.down : b.normal;
             if (bmp != null) { drawIcon(canvas, bmp, b.x, b.y, b.radius * density * b.scale); continue; }
@@ -272,8 +302,12 @@ final class TouchControls extends View {
             canvas.drawText(b.label, b.x, b.y + text.getTextSize() / 3, text);
         }
         if (captions) {
-            drawCaption(canvas, moveText, stickX, stickY, stickRadius);
-            for (Button b : buttons) drawCaption(canvas, b.label, b.x, b.y, b.radius * density * b.scale);
+            if (gameplay) drawCaption(canvas, moveText, stickX, stickY, stickRadius);
+            for (int i = 0; i < buttons.length; i++) {
+                if (!visible(i)) continue;
+                Button b = buttons[i];
+                drawCaption(canvas, !gameplay && b.menuLabel != null ? b.menuLabel : b.label, b.x, b.y, b.radius * density * b.scale);
+            }
             drawCaption(canvas, editText, editX, editY, 22 * density);
             if (editing) drawCaption(canvas, resetText, resetX, resetY, 22 * density);
         }
@@ -282,8 +316,8 @@ final class TouchControls extends View {
         if (editing) {
             if (resetIcon != null) drawIcon(canvas, resetIcon, resetX, resetY, 22 * density);
             ring.setColor(Color.argb(200, 220, 70, 60));
-            canvas.drawCircle(stickX, stickY, stickRadius, ring);
-            for (Button b : buttons) canvas.drawCircle(b.x, b.y, b.radius * density * b.scale, ring);
+            if (gameplay) canvas.drawCircle(stickX, stickY, stickRadius, ring);
+            for (int i = 0; i < buttons.length; i++) if (visible(i)) canvas.drawCircle(buttons[i].x, buttons[i].y, buttons[i].radius * density * buttons[i].scale, ring);
             ring.setColor(Color.argb(95, 230, 230, 220));
             text.setTextSize(14 * density); text.setColor(Color.argb(230, 240, 240, 230));
             for (int i = 0; i < hint.length; i++) canvas.drawText(hint[i], viewW / 2f, (100 + 18 * i) * density, text);
@@ -302,6 +336,7 @@ final class TouchControls extends View {
     private int hit(float x, float y) {
         int best = -1; float bestD = 1.2f * 1.2f;
         for (int i = 0; i < buttons.length; i++) {
+            if (!visible(i)) continue;
             Button b = buttons[i]; float r = b.radius * density * b.scale;
             float d = ((x - b.x) * (x - b.x) + (y - b.y) * (y - b.y)) / (r * r);
             if (d <= bestD) { bestD = d; best = i; }
@@ -352,7 +387,7 @@ final class TouchControls extends View {
             int i = e.getActionIndex(), id = e.getPointerId(i); float x = e.getX(i), y = e.getY(i);
             int b = hit(x, y);
             if (b >= 0) { owner.put(id, b); press(b, true); }
-            else if (x < getWidth() * 0.45f && stickPointer < 0) { owner.put(id, -2); stickPointer = id; stick(x, y, true); }
+            else if (gameplay && x < getWidth() * 0.45f && stickPointer < 0) { owner.put(id, -2); stickPointer = id; stick(x, y, true); }
             else { owner.put(id, -1); mouse.put(id, new float[]{x, y, SystemClock.uptimeMillis(), 0}); }
         } else if (action == MotionEvent.ACTION_MOVE) {
             for (int i = 0; i < e.getPointerCount(); i++) {

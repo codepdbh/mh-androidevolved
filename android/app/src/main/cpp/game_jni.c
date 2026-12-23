@@ -26,6 +26,8 @@ static inline uint64_t mh_prof_ns(void) { struct timespec t; clock_gettime(CLOCK
 #include <android/native_window_jni.h>
 #include <android/log.h>
 #include <sys/system_properties.h>
+#include <sys/resource.h>
+#include <dlfcn.h>
 
 #define TAG "mh_game"
 typedef struct {
@@ -43,6 +45,46 @@ static void apply_input(mh_port *port) {
     for (unsigned i = 0; i < MH_TOUCH_KEYS; i++) mh_port_set_key(port, i, keys[i]);
     if (dx || dy) mh_port_mouse_move(port, dx, dy);
     if (dz) mh_port_mouse_wheel(port, dz);
+}
+
+/* In gameplay or a menu: the game's own flag at 0x7aa7d8 (manhunt.exe of the known SHA-256) is 1
+ * in a level (play and in-engine cutscenes) and 0 in every menu (main, save, pause, settings).
+ * Found by comparing .data/.bss over 23 states in tests/controls_native.c. The touch controls show
+ * their action buttons only in gameplay. Read by the game thread each frame; the UI reads it. */
+#define MH_GAMEPLAY_FLAG 0x7aa7d8u
+static volatile int gameplay_state = -1;   /* -1 not known yet (before the first frame) */
+static void update_gameplay(void) {
+    uint32_t v = 0;
+    if (mh_mem_read(&mh_recomp_region, MH_GAMEPLAY_FLAG, &v, sizeof v)) gameplay_state = v == 1;
+}
+
+/* Android Dynamic Performance Framework (API 33+, looked up at run time; minSdk is 29): the game
+ * thread reports how long each frame's work took against a 60 fps target, so the scheduler keeps
+ * the CPU it runs on fast enough instead of ramping down between frames. It matters most on
+ * phones whose big cores drop clocks quickly (measured guest time ~25 ms a frame on a Redmi Note 8). */
+typedef struct APerformanceHintManager APerformanceHintManager;
+typedef struct APerformanceHintSession APerformanceHintSession;
+static struct {
+    APerformanceHintSession *session;
+    int (*report)(APerformanceHintSession *, int64_t);
+    uint64_t start;
+} hint;
+static void hint_start(void) {
+    void *lib = dlopen("libandroid.so", RTLD_NOW); if (!lib) return;
+    APerformanceHintManager *(*manager)(void) = (APerformanceHintManager *(*)(void))dlsym(lib, "APerformanceHint_getManager");
+    APerformanceHintSession *(*create)(APerformanceHintManager *, const int32_t *, size_t, int64_t) =
+        (APerformanceHintSession *(*)(APerformanceHintManager *, const int32_t *, size_t, int64_t))dlsym(lib, "APerformanceHint_createSession");
+    hint.report = (int (*)(APerformanceHintSession *, int64_t))dlsym(lib, "APerformanceHint_reportActualWorkDuration");
+    if (!manager || !create || !hint.report) return;
+    APerformanceHintManager *m = manager(); if (!m) return;
+    int32_t tid = (int32_t)gettid();
+    hint.session = create(m, &tid, 1, 16666667);
+    __android_log_print(ANDROID_LOG_INFO, TAG, "performance hint session: %s", hint.session ? "on" : "unavailable");
+}
+/* The work of one frame: from the end of the last swap to this one's start (sleeping excluded). */
+static void hint_frame_begin(uint64_t t_us) { hint.start = t_us; }
+static void hint_frame_end(uint64_t t_us) {
+    if (hint.session && hint.start && t_us > hint.start) hint.report(hint.session, (int64_t)(t_us - hint.start) * 1000);
 }
 
 static void log_line(const char *line) { __android_log_print(ANDROID_LOG_INFO, TAG, "%s", line); }
@@ -81,6 +123,9 @@ static void dbg_poll(mh_gles_renderer *renderer) {
     if (v[0] && strcmp(v, dbg_log_seen)) { memcpy(dbg_log_seen, v, sizeof v); dbg_log_frame = 1; }
     memset(v, 0, sizeof v); __system_property_get("debug.mh.rawmat", v);
     renderer->material_light = !strcmp(v, "1") ? 0.0f : default_material_light;
+    /* debug.mh.scale: internal resolution for measurements (0 = the screen's); unset keeps the launcher's. */
+    memset(v, 0, sizeof v); __system_property_get("debug.mh.scale", v);
+    if (v[0]) { float sc = strtof(v, NULL); if (sc != renderer->scale) mh_gles_renderer_set_options(renderer, sc, renderer->stretch); }
 }
 static void timed_draw(void *user, mh_port *port, const mh_port_draw_call *call) {
     if (dbg_skip || dbg_log_frame == 2) {
@@ -127,6 +172,7 @@ static void timed_present(void *user, mh_port *port, unsigned frame) {
     if (perf.frames % 30 == 15) dbg_dump(user);
     uint64_t t = now_us(); inner.present(user, port, frame); perf.present += now_us() - t;
     apply_input(port);
+    update_gameplay();
     if (dbg_log_frame == 2) dbg_log_frame = 0; else if (dbg_log_frame == 1) dbg_log_frame = 2;
     if (perf.frames % 30 == 0) dbg_poll(user);
     if (++perf.frames == 120) {
@@ -141,8 +187,8 @@ static void timed_present(void *user, mh_port *port, unsigned frame) {
     }
 }
 static void swap(void *user) {
-    game_thread *g = user; uint64_t t = now_us(); eglSwapBuffers(g->display, g->surface); uint64_t t2 = now_us(); perf.swap += t2 - t;
-    pace(); perf.sleep += now_us() - t2;
+    game_thread *g = user; uint64_t t = now_us(); hint_frame_end(t); eglSwapBuffers(g->display, g->surface); uint64_t t2 = now_us(); perf.swap += t2 - t;
+    pace(); uint64_t t3 = now_us(); perf.sleep += t3 - t2; hint_frame_begin(t3);
 }
 
 /* Sound: the Miles samples mixed in software (runtime/audio_mixer.c), played by AAudio. */
@@ -192,6 +238,9 @@ static int init_egl(game_thread *g) {
 }
 static void *run(void *arg) {
     game_thread *g = arg;
+    /* The game thread first: the touch UI and the audio callback keep their own priorities. */
+    if (setpriority(PRIO_PROCESS, 0, -10) != 0) setpriority(PRIO_PROCESS, 0, -4);
+    hint_start();
     if (!init_egl(g)) { log_line("EGL / OpenGL ES 3 initialisation failed"); return NULL; }
     __android_log_print(ANDROID_LOG_INFO, TAG, "GL: %s / %s", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); eglSwapBuffers(g->display, g->surface);
@@ -228,6 +277,11 @@ JNIEXPORT jboolean JNICALL Java_com_manhuntae_android_GameActivity_nativeStart(J
     pthread_attr_destroy(&attr);
     if (ok) pthread_detach(thread);
     return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+/* 1 in gameplay, 0 in a menu, -1 before the first frame (the touch controls decide what to show). */
+JNIEXPORT jint JNICALL Java_com_manhuntae_android_GameActivity_nativeGameplay(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls; return gameplay_state;
 }
 
 /* The UI only writes the protected mailbox. Guest state is accessed by the game thread. */

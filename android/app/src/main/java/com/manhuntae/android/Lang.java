@@ -76,6 +76,7 @@ final class Lang {
         add("Idioma del juego", "Game language", "Idioma do jogo");
         add("Resolución interna", "Internal resolution", "Resolução interna");
         add("Pantalla", "Screen", "Tela");
+        add("Automática", "Automatic", "Automática");
         add("Imagen", "Picture", "Imagem");
         add("4:3 con bandas", "4:3 with bars", "4:3 com barras");
         add("Estirada", "Stretched", "Esticada");

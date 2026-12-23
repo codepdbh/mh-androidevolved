@@ -56,8 +56,32 @@ public final class MainActivity extends Activity {
     private static final String TRANSLATED_EXPECTED = "translated/time_expected.json";
 
     /** Internal resolution choices: the screen's (default), or a multiple of the game's 640x480. */
-    private static final String[] SCALE_NAMES = {"Pantalla", "640×480", "1280×960", "1920×1440"};
-    private static final float[] SCALES = {0f, 1f, 2f, 3f};
+    /** Index 0, the default, picks one for the phone (autoScale); stored under "resolution". */
+    private static final String[] SCALE_NAMES = {"Automática", "Pantalla", "640×480", "960×720", "1280×960", "1920×1440"};
+    private static final float[] SCALES = {-1f, 0f, 1f, 1.5f, 2f, 3f};
+    /** The automatic resolution. The GPU is what limits weaker phones: a Redmi Note 8 (Adreno 610, 4 GB)
+     *  spent ~24 ms a frame waiting for the GPU at its screen's 2340x1080. Memory size is the simple
+     *  proxy for the phone's class that every Android version reports. */
+    static float autoScale(Context context) {
+        android.app.ActivityManager manager = (android.app.ActivityManager) context.getSystemService(ACTIVITY_SERVICE);
+        android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
+        if (manager != null) manager.getMemoryInfo(info);
+        double gb = info.totalMem / 1073741824.0;
+        return gb >= 7 ? 0f : gb >= 5 ? 2f : AUTO_LOW;
+    }
+    private static final float AUTO_LOW = 1.5f;
+    /** The chosen resolution index; the old "scale" choice (Pantalla, 640, 1280, 1920) carried over. */
+    private static int resolution(SharedPreferences p) {
+        if (p.contains("resolution")) return Math.min(p.getInt("resolution", 0), SCALE_NAMES.length - 1);
+        if (p.contains("scale")) return new int[] {1, 2, 4, 5}[Math.min(p.getInt("scale", 0), 3)];
+        return 0;
+    }
+    private static float scale(Context context, SharedPreferences p) { float s = SCALES[resolution(p)]; return s < 0 ? autoScale(context) : s; }
+    private static String scaleName(float s) { return s == 0 ? "Pantalla" : Math.round(640 * s) + "×" + Math.round(480 * s); }
+    private String resolutionLabel() {
+        int i = resolution(preferences);
+        return i == 0 ? tr("Automática") + " · " + tr(scaleName(autoScale(this))) : tr(SCALE_NAMES[i]);
+    }
     /** Display modes, as GameActivity.EXTRA_DISPLAY: 4:3 with bars, stretched, widescreen (default). */
     private static final String[] DISPLAY_NAMES = {"4:3 con bandas", "Estirada", "Panorámica"};
 
@@ -241,8 +265,10 @@ public final class MainActivity extends Activity {
         optionsList.removeAllViews();
         optionsList.addView(optionRow(tr("Idioma del launcher"), Lang.name(this), this::showLanguagePicker));
         optionsList.addView(optionRow(tr("Idioma del juego"), GameActivity.LANGUAGE_NAMES[languageIndex(selectedLanguage())], this::chooseGameLanguage));
-        optionsList.addView(optionRow(tr("Resolución interna"), tr(SCALE_NAMES[Math.min(preferences.getInt("scale", 0), SCALE_NAMES.length - 1)]),
-                () -> choose(tr("Resolución interna"), SCALE_NAMES, "scale", 0)));
+        optionsList.addView(optionRow(tr("Resolución interna"), resolutionLabel(), () -> {
+            preferences.edit().putInt("resolution", resolution(preferences)).apply();
+            choose(tr("Resolución interna"), SCALE_NAMES, "resolution", 0);
+        }));
         optionsList.addView(optionRow(tr("Imagen"), tr(DISPLAY_NAMES[Math.min(preferences.getInt("display", 2), DISPLAY_NAMES.length - 1)]),
                 () -> choose(tr("Imagen"), DISPLAY_NAMES, "display", 2)));
         optionsList.addView(toggleRow(tr("Controles táctiles"), "controls", true));
@@ -282,7 +308,7 @@ public final class MainActivity extends Activity {
     static String describeOptions(Context context) {
         SharedPreferences p = context.getSharedPreferences("launcher", MODE_PRIVATE);
         return "idioma=" + GameActivity.LANGUAGE_CODES[languageIndex(selectedLanguage(p))]
-                + ", resolución=" + SCALE_NAMES[Math.min(p.getInt("scale", 0), SCALE_NAMES.length - 1)]
+                + ", resolución=" + SCALE_NAMES[resolution(p)] + " (" + scaleName(scale(context, p)) + ")"
                 + ", imagen=" + DISPLAY_NAMES[Math.min(p.getInt("display", 2), DISPLAY_NAMES.length - 1)]
                 + ", controles=" + (p.getBoolean("controls", true) ? "sí" : "no")
                 + ", reloj real=" + (p.getBoolean("realtime", false) ? "sí" : "no")
@@ -504,7 +530,7 @@ public final class MainActivity extends Activity {
 
     private void play() {
         startActivity(new Intent(this, GameActivity.class).putExtra(GameActivity.EXTRA_LANGID, selectedLanguage())
-                .putExtra(GameActivity.EXTRA_SCALE, SCALES[Math.min(preferences.getInt("scale", 0), SCALES.length - 1)])
+                .putExtra(GameActivity.EXTRA_SCALE, scale(this, preferences))
                 .putExtra(GameActivity.EXTRA_DISPLAY, preferences.getInt("display", 2))
                 .putExtra(GameActivity.EXTRA_CONTROLS, preferences.getBoolean("controls", true))
                 .putExtra(GameActivity.EXTRA_REALTIME, preferences.getBoolean("realtime", false)));
